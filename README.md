@@ -10,7 +10,6 @@ Daniele Cipollone<sup>1,2</sup> · Sergey Titov<sup>2</sup> · Maliheh Izadi<sup
 <a href="https://neurips.cc/virtual/2026/poster/139459"><img src="https://img.shields.io/badge/NeurIPS-2026-7c3aed?style=for-the-badge" alt="NeurIPS 2026"></a>
 <a href="https://arxiv.org/abs/2606.25402"><img src="https://img.shields.io/badge/arXiv-2606.25402-b31b1b?style=for-the-badge&logo=arxiv&logoColor=white" alt="arXiv"></a>
 <a href="https://huggingface.co/datasets/JetBrains/LibEvoBench"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Dataset-JetBrains%2FLibEvoBench-ffcc4d?style=for-the-badge" alt="Dataset"></a>
-<a href="https://doi.org/10.5281/zenodo.20066456"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.20066456-1682d4?style=for-the-badge" alt="DOI"></a>
 </p>
 <p>
 <img src="https://img.shields.io/badge/python-3.12%2B-3776ab?logo=python&logoColor=white" alt="Python 3.12+">
