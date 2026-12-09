@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use these runs, please cite the LibEvoBench paper (below) and this repository."
+title: "LibEvoBench with small open models"
+type: software
+license: Apache-2.0
+repository-code: "https://github.com/KGordo11/LibEvoBench-open-models"
+authors:
+  - family-names: Gordon
+    given-names: Kaleb
+    alias: KGordo11
+preferred-citation:
+  type: conference-paper
+  title: "LibEvoBench: Probing Temporal Knowledge Stratification in Code Generation Models"
+  authors:
+    - family-names: Cipollone
+      given-names: Daniele
+    - family-names: Titov
+      given-names: Sergey
+    - family-names: Izadi
+      given-names: Maliheh
+    - family-names: Bogomolov
+      given-names: Egor
+    - family-names: van Deursen
+      given-names: Arie
+  collection-title: "Advances in Neural Information Processing Systems"
+  year: 2026

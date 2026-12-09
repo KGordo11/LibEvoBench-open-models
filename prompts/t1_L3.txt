@@ -1,4 +1,0 @@
-# requires: {lib}=={ver}
-# API: {api}
-{prompt}{code_str}{dot}<FILL_HERE>
-{suffix}

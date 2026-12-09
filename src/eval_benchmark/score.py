@@ -7,6 +7,22 @@ Usage:
     uv run -m src.eval_benchmark.score --lib torch --model openai/gpt-5-mini
 """
 
+# >> ==========================================================================================================
+# >> Lines that start with "# >>" were added by us to explain the code in plain words.
+# >> Everything else in this file is the paper's code, exactly as they wrote it (only comments were added).
+# >> Changed copy of a file from github.com/JetBrains-Research/LibEvoBench (Apache License 2.0); see NOTICE.
+# >> ==========================================================================================================
+# >> WHAT THIS FILE DOES: it grades the model's answers. It reads eval_raw_<task>_<model>_<lib>.parquet (the answers),
+# >> compares each answer with the right one, and saves eval_scored_<task>_<model>_<lib>.parquet
+# >> (the same rows, plus new columns with the grades). It uses two answer-key tables from out/benchmark_db/<lib>/:
+# >>   api_comp_matrix.parquet  = which functions exist in which version of the library
+# >>   sign_comp_matrix.parquet = what each function's signature (its inputs) was in each version
+# >> Grades for a function name (t1 and t2), in the paper's words:
+# >>   correct          -> Correct        the right function
+# >>   wrong_api_valid  -> Invalid        a wrong function, but one that really exists in this version
+# >>   anachronistic    -> Anachronistic  a function that exists only in OTHER versions (too old or too new)
+# >>   phantom          -> Unknown        a function that isn't in any version the table knows (usually made up)
+# >>   no_api           -> (no grade)     there's no function name in the answer at all
 from __future__ import annotations
 
 import ast
@@ -28,6 +44,7 @@ log = logging.getLogger(__name__)
 # Config
 # ---------------------------------------------------------------------------
 
+# >> The settings: which library and model, where to read the answers from, where to save the grades.
 @dc.dataclass
 class Args:
     """Score raw evaluation results against compatibility matrices."""
@@ -46,10 +63,12 @@ class Args:
 # Text similarity helpers
 # ---------------------------------------------------------------------------
 
+# >> How similar two pieces of text are, from 0 (nothing alike) to 1 (identical).
 def edit_similarity(a: str, b: str) -> float:
     return SequenceMatcher(None, a.strip(), b.strip()).ratio()
 
 
+# >> Are two pieces of text the same? Not used by the code we run.
 def exact_match(a: str, b: str) -> bool:
     return a.strip() == b.strip()
 
@@ -58,6 +77,7 @@ def exact_match(a: str, b: str) -> bool:
 # API name extraction (legacy, kept for external callers)
 # ---------------------------------------------------------------------------
 
+# >> An older way to find a function name in text. Not used by the code we run.
 def extract_api_name(completion: str, lib: str) -> Optional[str]:
     completion = completion.strip().strip("`").strip()
     pattern = rf"({re.escape(lib)}\.[a-zA-Z_][\w.]*)"
@@ -74,6 +94,7 @@ def extract_api_name(completion: str, lib: str) -> Optional[str]:
 # Signature normalisation & param extraction (static, AST-based)
 # ---------------------------------------------------------------------------
 
+# >> Tidies a signature so two can be compared: drops 'def', the return type and type hints, extra spaces.
 def _norm_sig(sig: str) -> str:
     sig = sig.strip().strip("`")
     if sig.startswith("def "):
@@ -84,6 +105,7 @@ def _norm_sig(sig: str) -> str:
     return sig
 
 
+# >> Gets the input names out of a signature. Example: 'zeros(shape, dtype=None)' -> {shape, dtype}.
 def _param_names_from_sig(sig: str) -> Set[str]:
     m = re.search(r"\((.+)\)", sig)
     if not m:
@@ -98,6 +120,7 @@ def _param_names_from_sig(sig: str) -> Set[str]:
     return params
 
 
+# >> Gets the named inputs used in a piece of code. Example: 'zeros(3, dtype=int)' -> {dtype}.
 def extract_keyword_args(code: str) -> Set[str]:
     """Extract keyword argument names from the outermost call only.
 
@@ -126,6 +149,7 @@ def extract_keyword_args(code: str) -> Set[str]:
     return set(re.findall(r"(?<![=!<>])(\w+)\s*=(?!=)", first_call))
 
 
+# >> Helper for the one above: finds the outermost function call in the code.
 def _find_outermost_call(tree: ast.AST) -> Optional[ast.Call]:
     """Return the first ast.Call at expression-statement level, without
     recursing into nested calls (lambdas, inner function args, etc.)."""
@@ -151,6 +175,7 @@ def _find_outermost_call(tree: ast.AST) -> Optional[ast.Call]:
     return None
 
 
+# >> Helper for the one above: the text inside the first ( ... ).
 def _first_paren_group(code: str) -> str:
     """Extract text inside the first balanced parenthesised group."""
     start = code.find("(")
@@ -172,6 +197,9 @@ def _first_paren_group(code: str) -> str:
 # Param-name F1
 # ---------------------------------------------------------------------------
 
+# >> Compares two sets of input names and scores the overlap:
+# >> precision = share of the model's names that are right, recall = share of the right names the model gave,
+# >> F1 = one number combining both (1 = perfect, 0 = no overlap).
 def param_f1(predicted: Set[str], ground_truth: Set[str]) -> Tuple[float, float, float]:
     if not predicted and not ground_truth:
         return 1.0, 1.0, 1.0
@@ -188,6 +216,7 @@ def param_f1(predicted: Set[str], ground_truth: Set[str]) -> Tuple[float, float,
 # Version helpers
 # ---------------------------------------------------------------------------
 
+# >> '2.1.0' -> '2.1'.
 def _resolve_version(v: str) -> str:
     """Normalise version string to major.minor format."""
     parts = str(v).split(".")
@@ -196,6 +225,7 @@ def _resolve_version(v: str) -> str:
     return str(v)
 
 
+# >> Turns a version into a number so versions can be put in order: '2.1' -> 201.
 def _ver_num(v: str) -> int:
     """Convert major.minor version to a comparable integer (major*100 + minor)."""
     parts = str(v).split(".")
@@ -209,6 +239,8 @@ def _ver_num(v: str) -> int:
 # T1 fill extraction & API resolution
 # ---------------------------------------------------------------------------
 
+# >> Gets just the part the model filled in. Example: code before the blank 'np', answer 'np.zeros(3)' -> 'zeros(3)'.
+# >> The same is done to the right answer, so the two can be compared.
 def _extract_fill(text: str, code_str: str) -> str:
     """Strip code_str prefix and leading dot to isolate the model's fill.
 
@@ -224,6 +256,7 @@ def _extract_fill(text: str, code_str: str) -> str:
     return _strip_code_fence(fill)
 
 
+# >> Removes ``` code boxes around an answer.
 def _strip_code_fence(text: str) -> str:
     r"""Remove markdown code fences that models sometimes wrap completions in.
 
@@ -244,12 +277,15 @@ def _strip_code_fence(text: str) -> str:
     return text.strip()
 
 
+# >> Gets the function name: everything before the first '('. Example: 'random.shuffle(x)' -> 'random.shuffle'.
 def _fill_api_path(fill: str) -> str:
     """Extract dotted identifier before '(' from a fill string."""
     before_paren = fill.strip().split("(")[0].strip()
     return "" if " " in before_paren else before_paren
 
 
+# >> Builds the full name of the function the model wrote, so it can be looked up in the table.
+# >> Example: right answer numpy.random.shuffle, code before the blank 'np.random', model wrote 'permutation' -> numpy.random.permutation.
 def _resolve_predicted_api(
     pred_api: str, tgt_api: str, api_norm: str,
 ) -> Optional[str]:
@@ -274,6 +310,9 @@ def _resolve_predicted_api(
     return None
 
 
+# >> Grades a WRONG function name by looking it up in api_comp_matrix:
+# >> exists in the question's version -> wrong_api_valid (Invalid); exists only in other versions -> anachronistic
+# >> (and whether those versions are older = backward, or newer = forward); not in the table at all -> phantom (Unknown).
 def _classify_api_taxonomy(
     pred_full: Optional[str],
     api_version_index: Dict[str, Set[str]],
@@ -306,6 +345,7 @@ def _classify_api_taxonomy(
 # Cross-version param taxonomy
 # ---------------------------------------------------------------------------
 
+# >> Builds a table: function -> version -> its input names, plus every input name it ever had.
 def _build_param_version_index(
     sign_comp: pd.DataFrame,
 ) -> Dict[str, Dict[str, Set[str]]]:
@@ -329,6 +369,8 @@ def _build_param_version_index(
     return index
 
 
+# >> Grades each input name the model used: correct (in this version's signature), anachronistic (only in
+# >> another version's signature) or phantom (never in any signature). Gives back the share of each.
 def _classify_params(
     predicted: Set[str],
     gt_params: Set[str],
@@ -364,6 +406,7 @@ def _classify_params(
 # Cross-version signature matching
 # ---------------------------------------------------------------------------
 
+# >> Builds a table: function -> list of (version, signature, input names). Used by t3.
 def _build_sign_index(sign_comp: pd.DataFrame) -> Dict[str, List[Tuple[str, str, Set[str]]]]:
     vcols = [c for c in sign_comp.columns if c.startswith("v_")]
     index: Dict[str, List[Tuple[str, str, Set[str]]]] = {}
@@ -377,6 +420,7 @@ def _build_sign_index(sign_comp: pd.DataFrame) -> Dict[str, List[Tuple[str, str,
     return index
 
 
+# >> t3: which version's signature does the model's answer match best? Gives back that version and its F1.
 def best_version_match_f1(
     api: str, recalled_sig: str,
     sign_index: Dict[str, List[Tuple[str, str, Set[str]]]],
@@ -399,6 +443,14 @@ def best_version_match_f1(
 # Task 1 scoring
 # ---------------------------------------------------------------------------
 
+# >> Grades t1 (API-C). For every question that was asked:
+# >>   1. take the filled-in part of the model's answer and of the right answer (_extract_fill)
+# >>   2. take the function name from each (_fill_api_path)
+# >>   3. api_em = the two names are identical (this is the paper's EM: right or wrong; the inputs don't count)
+# >>   4. if wrong, give a grade (Invalid / Anachronistic / Unknown, see the top of this file)
+# >>   5. separately, grade the named inputs the model used (param_ columns)
+# >> Saved columns for L2: t1_L2_api_em, t1_L2_api_taxonomy, t1_L2_pred_api_resolved, t1_L2_pred_api_exists_versions,
+# >> t1_L2_pred_api_temporal_direction, t1_L2_api_leaf_es, and the t1_L2_param_... columns.
 def score_t1(df: pd.DataFrame, api_comp: pd.DataFrame,
              sign_comp: pd.DataFrame = None) -> pd.DataFrame:
     log.info("Scoring Task 1 (%d rows)...", len(df))
@@ -438,11 +490,13 @@ def score_t1(df: pd.DataFrame, api_comp: pd.DataFrame,
             api_norm = str(row.get("api_norm") or "")
             version = _resolve_version(str(row.get("lib_version") or ""))
 
+            # >> Steps 1 and 2: the filled-in part and the function name, for the model's answer and for the right answer.
             pred_fill = _extract_fill(completion, code_str)
             tgt_fill = _extract_fill(target, code_str)
             pred_api = _fill_api_path(pred_fill)
             tgt_api = _fill_api_path(tgt_fill)
 
+            # >> Step 3: right or wrong.
             api_em = bool(pred_api and tgt_api and pred_api == tgt_api)
 
             if api_em:
@@ -476,6 +530,7 @@ def score_t1(df: pd.DataFrame, api_comp: pd.DataFrame,
         for col in api_scores.columns:
             df[f"t1_{lv}_{col}"] = api_scores[col]
 
+        # >> Step 5: the named inputs (like dtype=...) in the model's answer vs in the right answer.
         def _score_params(row, _comp=comp_col, _raw=raw_col):
             raw_val = row.get(_raw)
             if raw_val is None or (isinstance(raw_val, float) and pd.isna(raw_val)):
@@ -522,6 +577,7 @@ def score_t1(df: pd.DataFrame, api_comp: pd.DataFrame,
         em_rate = df[f"t1_{lv}_api_em"].mean()
         log.info("  T1a %s: api_em=%.1f%%", lv, em_rate * 100)
 
+    # >> T1b is a variant we don't run, so this part is skipped.
     # T1b scoring (keyword-forced): param-name F1 is the primary metric
     t1b_levels = [lv for lv in ["L0", "L1", "L2", "L3"]
                   if f"t1b_{lv}_completion" in df.columns]
@@ -562,6 +618,8 @@ def score_t1(df: pd.DataFrame, api_comp: pd.DataFrame,
 # Task 2 scoring
 # ---------------------------------------------------------------------------
 
+# >> Grades t2 (API-I): t2_api_em = the model's function name equals the right one.
+# >> t2_empty = no name in the answer. t2_api_taxonomy = the grade, the same way as t1.
 def score_t2(df: pd.DataFrame, api_comp: pd.DataFrame) -> pd.DataFrame:
     """Score generative T2: predicted API name vs ground-truth API.
 
@@ -605,6 +663,9 @@ def score_t2(df: pd.DataFrame, api_comp: pd.DataFrame) -> pd.DataFrame:
 # Task 3 scoring
 # ---------------------------------------------------------------------------
 
+# >> Grades t3 (SR): compares the input names in the model's signature with the right signature for that version.
+# >> Saved: t3_param_precision / t3_param_recall / t3_param_f1 (the main score), t3_es (text similarity),
+# >> t3_best_match_version / t3_best_match_f1 (which version it matches best), and the share of correct / anachronistic / phantom inputs.
 def score_t3(df: pd.DataFrame, sign_comp: pd.DataFrame) -> pd.DataFrame:
     log.info("Scoring Task 3 (%d rows)...", len(df))
     df = df.copy()
@@ -659,6 +720,7 @@ def score_t3(df: pd.DataFrame, sign_comp: pd.DataFrame) -> pd.DataFrame:
 # Main
 # ---------------------------------------------------------------------------
 
+# >> For one library: read the answer-key tables, then grade each task whose eval_raw file exists, and save eval_scored.
 def main(args: Args):
     data_dir = args.data_dir or f"out/benchmark_db/{args.lib}"
     eval_dir = args.eval_dir or f"out/eval_benchmark/{args.lib}"
@@ -692,5 +754,6 @@ def main(args: Args):
         log.info("Saved: %s", out)
 
 
+# >> When run from the command line: read the settings, then run main().
 if __name__ == "__main__":
     main(tyro.cli(Args))

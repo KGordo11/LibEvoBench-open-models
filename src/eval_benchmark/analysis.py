@@ -7,6 +7,17 @@ Usage:
     uv run -m src.eval_benchmark.analysis --lib torch --model openai/gpt-5
 """
 
+# >> ==========================================================================================================
+# >> Lines that start with "# >>" were added by us to explain the code in plain words.
+# >> Everything else in this file is the paper's code, exactly as they wrote it (only comments were added).
+# >> Changed copy of a file from github.com/JetBrains-Research/LibEvoBench (Apache License 2.0); see NOTICE.
+# >> ==========================================================================================================
+# >> WHAT THIS FILE DOES: for one library and model, it reads the graded files (eval_scored_*.parquet), counts things up,
+# >> prints a report, and saves it as report_<model>_<lib>.json in the same folder. For us the useful parts are:
+# >>   "Augmentation Staircase": EM and the share of each grade, per level (we only have L2)
+# >>   "T1 by API Type": EM on constant / sig_changed / version_specific functions
+# >>   the Task 2 and Task 3 sections, once those have been run.
+# >> Many sections need levels L0, L1, L3 or the T1b variant, which we didn't run, so they are skipped.
 from __future__ import annotations
 
 import dataclasses as dc
@@ -22,6 +33,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 log = logging.getLogger(__name__)
 
 # Taxonomy labels
+# >> The grade names used in the graded files (see the top of score.py for what each means).
 CORRECT = "correct"
 ANACHRONISTIC = "anachronistic"
 PHANTOM = "phantom"
@@ -40,6 +52,7 @@ TAXONOMY_PRIORITY = [
 # Config
 # ---------------------------------------------------------------------------
 
+# >> The settings: which library and model, where the graded files are, where to save the report.
 @dc.dataclass
 class Args:
     """Analyse scored evaluation results: taxonomy, KA decomposition, report."""
@@ -56,6 +69,7 @@ class Args:
 # Helpers
 # ---------------------------------------------------------------------------
 
+# >> '2.1.0' -> '2.1'.
 def _resolve_version(v: str) -> str:
     parts = str(v).split(".")
     if len(parts) >= 2:
@@ -63,6 +77,7 @@ def _resolve_version(v: str) -> str:
     return str(v)
 
 
+# >> Turns a version into a number so versions can be put in order: '2.1' -> 201.
 def _ver_num(v: str) -> int:
     """Convert major.minor version to a comparable integer (major*100 + minor)."""
     parts = str(v).split(".")
@@ -72,6 +87,7 @@ def _ver_num(v: str) -> int:
         return 0
 
 
+# >> A statistic for how strongly two sets of labels go together (0 = not at all, 1 = completely).
 def _cramers_v(ct: pd.DataFrame) -> float:
     """Compute Cramer's V from a contingency table (DataFrame)."""
     observed = ct.values
@@ -95,6 +111,8 @@ def _cramers_v(ct: pd.DataFrame) -> float:
 # Task 3 taxonomy
 # ---------------------------------------------------------------------------
 
+# >> Grades each t3 answer: correct if its parameter F1 is at least 0.6; anachronistic if the signature it matches best
+# >> (with F1 at least 0.3) belongs to another version; phantom otherwise. Also used by seus.py.
 def classify_t3(df: pd.DataFrame, f1_threshold: float = 0.6) -> pd.DataFrame:
     df = df.copy()
 
@@ -135,6 +153,7 @@ def classify_t3(df: pd.DataFrame, f1_threshold: float = 0.6) -> pd.DataFrame:
 # L0 x L1 outcome matrix
 # ---------------------------------------------------------------------------
 
+# >> Compares level L0 with L1 (we didn't run those, so it's skipped).
 def l0_l1_matrix(df: pd.DataFrame) -> Dict[str, float]:
     if "t1_L0_api_em" not in df.columns or "t1_L1_api_em" not in df.columns:
         return {}
@@ -157,6 +176,8 @@ def l0_l1_matrix(df: pd.DataFrame) -> Dict[str, float]:
 # Knowledge-Application decomposition (Channel A: T2 × T1a)
 # ---------------------------------------------------------------------------
 
+# >> Puts t1 and t2 together, function by function: knows the name (t2 right) and uses it (t1 right),
+# >> knows it but fails in t1, right in t1 without knowing it, or neither.
 def ka_decomposition(
     t1_df: pd.DataFrame, knowledge_df: pd.DataFrame,
     knowledge_col: str, app_col: str,
@@ -197,6 +218,7 @@ def ka_decomposition(
 # T1-T3 cross-task: aggregation & three analyses
 # ---------------------------------------------------------------------------
 
+# >> Groups t1 answers by function and version: EM rate and the most common grade.
 def _aggregate_t1_to_api_level(df: pd.DataFrame, lv: str) -> pd.DataFrame:
     """Group T1 scored rows by (api_norm, version) → one row per API.
 
@@ -251,6 +273,7 @@ def _aggregate_t1_to_api_level(df: pd.DataFrame, lv: str) -> pd.DataFrame:
               .reset_index())
 
 
+# >> A table of how t1 grades line up with t3 grades for the same function and version.
 def _taxonomy_mirror(t1_agg: pd.DataFrame, t3_df: pd.DataFrame) -> Dict:
     """Contingency table: T1 modal taxonomy × T3 taxonomy."""
     if t1_agg.empty or t3_df.empty:
@@ -282,6 +305,7 @@ def _taxonomy_mirror(t1_agg: pd.DataFrame, t3_df: pd.DataFrame) -> Dict:
     }
 
 
+# >> Splits t1 results by how well the model knew the signature in t3.
 def _knowledge_cascade(
     t1_df: pd.DataFrame, t3_df: pd.DataFrame, lv: str,
 ) -> Dict:
@@ -354,6 +378,7 @@ def _knowledge_cascade(
     }
 
 
+# >> When both t1 and t3 are anachronistic for a function, do they point to the same other version?
 def _version_alignment(t1_agg: pd.DataFrame, t3_df: pd.DataFrame) -> Dict:
     """For doubly-anachronistic (api, version) pairs, check version agreement."""
     if t1_agg.empty or t3_df.empty:
@@ -408,6 +433,7 @@ def _version_alignment(t1_agg: pd.DataFrame, t3_df: pd.DataFrame) -> Dict:
 # T2 version-sensitivity analysis
 # ---------------------------------------------------------------------------
 
+# >> t2: does the model give the same name no matter which version is asked? (a sign it ignores the version)
 def t2_version_sensitivity(df: pd.DataFrame) -> Dict:
     """Measure version-blindness for generative T2: does the model predict the
     same API name regardless of the queried version?"""
@@ -444,6 +470,7 @@ def t2_version_sensitivity(df: pd.DataFrame) -> Dict:
 # Report generation helpers
 # ---------------------------------------------------------------------------
 
+# >> t2 counts for a group of functions: how many, EM rate, how many empty.
 def _t2_role_stats(sub: pd.DataFrame, label: str) -> Dict:
     ns = len(sub)
     return {
@@ -454,6 +481,7 @@ def _t2_role_stats(sub: pd.DataFrame, label: str) -> Dict:
     }
 
 
+# >> t3 counts for a group of functions: how many, average F1, share correct / anachronistic / phantom.
 def _t3_role_stats(sub: pd.DataFrame, label: str) -> Dict:
     ns = len(sub)
     f1 = sub["t3_param_f1"].dropna()
@@ -470,6 +498,7 @@ def _t3_role_stats(sub: pd.DataFrame, label: str) -> Dict:
 # Report generation
 # ---------------------------------------------------------------------------
 
+# >> Builds the report: one section per thing it counts (see the comments below).
 def generate_report(
     t1_df: Optional[pd.DataFrame], t2_df: Optional[pd.DataFrame],
     t3_df: Optional[pd.DataFrame], model: str, lib: str,
@@ -477,6 +506,7 @@ def generate_report(
 ) -> Dict:
     report: Dict = {"model": model, "library": lib}
 
+    # >> t1: per level, EM and the share of each grade (the 'staircase'); also by function type and by version.
     # ---- Task 1 --------------------------------------------------------
     if t1_df is not None:
         levels = [lv for lv in ["L0", "L1", "L2", "L3"]
@@ -663,6 +693,7 @@ def generate_report(
                 t1b_by_type[at] = at_stats
             report["t1b_by_api_type"] = t1b_by_type
 
+    # >> t2: EM, empty answers, the share of each grade, by function type, by version, by description quality.
     # ---- Task 2 (generative: API identification from redacted doc) ------
     if t2_df is not None and "t2_api_em" in t2_df.columns:
         n_t2 = len(t2_df)
@@ -729,6 +760,7 @@ def generate_report(
                 }
             report["t2_by_doc_quality"] = dq
 
+    # >> t3: grades, average F1, by version and by function type.
     # ---- Task 3 --------------------------------------------------------
     if t3_df is not None:
         t3_df = classify_t3(t3_df)
@@ -805,6 +837,7 @@ def generate_report(
                 t3_int, "sig_changed + version_specific")
             report["t3_control"] = _t3_role_stats(t3_ctrl, "constant")
 
+    # >> t1 and t2 together (see ka_decomposition).
     # ---- Channel A: T2 × T1a (API-name KA) ----------------------------
     if t1_df is not None and t2_df is not None:
         for lv in ["L0", "L1", "L2", "L3"]:
@@ -814,6 +847,7 @@ def generate_report(
                 if ka:
                     report[f"ka_t2_x_t1a_{lv}"] = ka
 
+    # >> t1 and t3 together (needs both).
     # ---- F. T1-T3 cross-connection (three layers) ----------------------
     if t1_df is not None and t3_df is not None:
         for cross_lv in ["L2", "L3"]:
@@ -840,6 +874,7 @@ def generate_report(
 # Text report
 # ---------------------------------------------------------------------------
 
+# >> Prints the report as tables (this is what you see in the run log).
 def print_report(report: Dict):
     print(f"\n{'='*70}")
     print(f"ANALYSIS REPORT — {report.get('model', '?')} on "
@@ -1106,6 +1141,7 @@ def print_report(report: Dict):
 # Main
 # ---------------------------------------------------------------------------
 
+# >> Reads the graded files that exist, builds the report, prints it, and saves report_<model>_<lib>.json.
 def main(args: Args):
     eval_dir = args.eval_dir or f"out/eval_benchmark/{args.lib}"
     output_dir = args.output_dir or eval_dir
@@ -1147,5 +1183,6 @@ def main(args: Args):
     log.info("Saved report: %s", report_path)
 
 
+# >> When run from the command line: read the settings, then run main().
 if __name__ == "__main__":
     main(tyro.cli(Args))

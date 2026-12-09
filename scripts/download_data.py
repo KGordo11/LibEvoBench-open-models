@@ -1,3 +1,10 @@
+# >> ==========================================================================================================
+# >> Lines that start with "# >>" were added by us to explain the code in plain words.
+# >> Everything else in this file is the paper's code, exactly as they wrote it (only comments were added).
+# >> Changed copy of a file from github.com/JetBrains-Research/LibEvoBench (Apache License 2.0); see NOTICE.
+# >> WHAT THIS FILE DOES: downloads the paper's question and answer-key tables from Hugging Face
+# >> (huggingface.co/datasets/JetBrains/LibEvoBench) into out/benchmark_db/<lib>/. We ran it once.
+# >> ==========================================================================================================
 from __future__ import annotations
 
 import dataclasses as dc
@@ -9,6 +16,7 @@ import tyro
 from datasets import get_dataset_config_names, get_dataset_split_names, load_dataset
 
 
+# >> The settings: which dataset, where to save it, which libraries.
 @dc.dataclass
 class Args:
     
@@ -17,6 +25,8 @@ class Args:
     libs:           Tuple[str, ...] = ("torch", "numpy", "scipy")
 
 
+# >> For each table in the dataset (named like 'numpy__benchmark_t1'), save it as out/benchmark_db/numpy/benchmark_t1.parquet,
+# >> unless that file is already there.
 def main(args: Args) -> None:
     root = args.dest_root.resolve()
     want = set(args.libs)

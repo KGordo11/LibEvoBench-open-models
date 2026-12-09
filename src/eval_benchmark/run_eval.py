@@ -16,6 +16,21 @@ Usage:
         --n-control-apis 200 --k-per-lifetime 3
 """
 
+# >> ==========================================================================================================
+# >> Lines that start with "# >>" were added by us to explain the code in plain words.
+# >> Everything else in this file is the paper's code, exactly as they wrote it (only comments were added).
+# >> Changed copy of a file from github.com/JetBrains-Research/LibEvoBench (Apache License 2.0); see NOTICE.
+# >> ==========================================================================================================
+# >> WHAT THIS FILE DOES: it gives the model the quiz. For one library (torch, numpy or scipy) it:
+# >>   1. picks which questions to ask (always the same pick, because the random seed is fixed at 42)
+# >>   2. fills each question into a prompt template from the prompts/ folder
+# >>   3. sends it to the model and waits for the reply
+# >>   4. tidies the reply a little and saves everything to eval_raw_<task>_<model>_<lib>.parquet
+# >> There are three kinds of question ("tasks"):
+# >>   t1 = API-C (API Completion): a piece of real code with a blank; the model fills in the function call.
+# >>   t2 = API-I (API Identification): a description of a function; the model names the function.
+# >>   t3 = SR (Signature Recall): a function's name; the model writes out its signature (its inputs).
+# >> t1 can give 4 levels of help (L0, L1, L2, L3). We only use L2: the code plus a short description of the function.
 from __future__ import annotations
 
 import dataclasses as dc
@@ -36,13 +51,16 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from tqdm import tqdm
 
+# >> Reads a .env settings file if there is one. We don't have one: our settings come from scripts/run.sh.
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 log = logging.getLogger(__name__)
 
+# >> Where this project is on disk, and where the prompt templates are (the prompts/ folder).
 BASE = Path(__file__).resolve().parent.parent.parent
 PROMPTS_DIR = BASE / "prompts"
 
+# >> The 4 levels of help for t1. We only run L2.
 T1_LEVELS = ["L0", "L1", "L2", "L3"]
 
 
@@ -50,6 +68,9 @@ T1_LEVELS = ["L0", "L1", "L2", "L3"]
 # Config
 # ---------------------------------------------------------------------------
 
+# >> The settings you can give on the command line, e.g. --lib numpy --tasks t1 --levels L2.
+# >> The values below are the paper's defaults. We only change: --levels L2, --num-workers 32
+# >> (how many questions are sent at the same time) and --output-dir (where the results are saved).
 @dc.dataclass
 class Args:
     """Run the evaluation benchmark: compose prompts from templates and call model API."""
@@ -87,6 +108,7 @@ class Args:
 # Template loading
 # ---------------------------------------------------------------------------
 
+# >> Reads a prompt template from prompts/<name>.txt (reads it once, then remembers it).
 _TEMPLATE_CACHE: dict[str, str] = {}
 
 
@@ -100,6 +122,8 @@ def _get_template(name: str) -> str:
 # Response post-processing (FIM echo stripping + verbose truncation)
 # ---------------------------------------------------------------------------
 
+# >> Clean-up step: if the model repeats code that was already written before the blank, cut it off.
+# >> Example: the code before the blank is "np" and the model replies "np.zeros(3)" -> keep "zeros(3)".
 def strip_echo(raw: str, code_str: str) -> str:
     """Remove redundant code_str prefix the model echoes back.
 
@@ -118,6 +142,7 @@ def strip_echo(raw: str, code_str: str) -> str:
     return text.strip()
 
 
+# >> Clean-up step: if the model wrote several lines, keep only the first full statement.
 def truncate_verbose(raw: str) -> str:
     """Keep only the first complete statement from a multi-line response.
 
@@ -148,6 +173,8 @@ def truncate_verbose(raw: str) -> str:
     return "\n".join(result_lines).strip()
 
 
+# >> Puts a label on what the reply looked like: clean, echo (repeated the code), verbose (too long),
+# >> wrapped (inside a ``` code box), explanation (words instead of code), or empty. It only labels; it doesn't change the reply.
 def classify_shape(raw: str, code_str: str) -> str:
     """Classify the shape of a model response.
 
@@ -170,6 +197,7 @@ def classify_shape(raw: str, code_str: str) -> str:
     return "clean"
 
 
+# >> Patterns that find a ``` code box inside a reply.
 _FENCE_RE = re.compile(
     r"```(?:\w*)\s*\n(.*?)```", re.DOTALL
 )
@@ -178,6 +206,7 @@ _FENCE_RE = re.compile(
 _OPEN_FENCE_RE = re.compile(r"```(?:\w*)\s*\n")
 
 
+# >> Clean-up step: if the reply is inside a ``` code box, take just the code out of it.
 def _unwrap_fences(text: str) -> str:
     """Extract code from markdown fences, taking the first block.
 
@@ -193,6 +222,7 @@ def _unwrap_fences(text: str) -> str:
     return text
 
 
+# >> Clean-up step: remove `backticks` around the reply.
 def _strip_inline_backticks(text: str) -> str:
     """Strip surrounding inline backticks from a response."""
     s = text.strip()
@@ -203,6 +233,8 @@ def _strip_inline_backticks(text: str) -> str:
     return text
 
 
+# >> All the clean-up steps above, one after another.
+# >> Gives back: the cleaned reply, the label before cleaning, and the label after cleaning.
 def _postprocess(raw: str, code_str: str, dot: str) -> tuple:
     """Run the full post-processing pipeline on a raw completion.
 
@@ -224,6 +256,7 @@ def _postprocess(raw: str, code_str: str, dot: str) -> tuple:
 # T2 generative: doc processing & prompt
 # ---------------------------------------------------------------------------
 
+# >> Section titles found in documentation (Parameters:, Returns:, ...). The description stops at the first one.
 _SECTION_HEADERS = re.compile(
     r"^(?:Parameters|Args|Returns|Return type|Raises|Example|Examples|Note|Warning"
     r"|Keyword [Aa]rg|Shape|Variables|Attributes|Methods|See Also|References"
@@ -232,6 +265,7 @@ _SECTION_HEADERS = re.compile(
 )
 
 
+# >> Removes the signature line from the top of a function's documentation (it would give away the answer).
 def _strip_signature(doc: str) -> str:
     """Remove leading signature line(s) from a docstring."""
     lines = doc.split("\n")
@@ -249,6 +283,8 @@ def _strip_signature(doc: str) -> str:
     return "\n".join(cleaned)
 
 
+# >> Keeps only the plain description from a function's documentation: no signature line,
+# >> no Parameters/Returns/Examples sections, and at most 600 characters.
 def _extract_description(doc: str, max_chars: int = 600) -> str:
     """Extract prose description, stripping signature and reference sections."""
     if not doc:
@@ -266,6 +302,8 @@ def _extract_description(doc: str, max_chars: int = 600) -> str:
     return doc
 
 
+# >> Replaces the function's name, and every part of it, with [REDACTED],
+# >> so the description doesn't give away the answer. Example: torch.nn.ReLU -> "torch", "nn" and "ReLU" are all hidden.
 def _redact_api_name(api: str, doc: str) -> str:
     """Replace every component of the API dotted path (case-insensitive)."""
     if not doc:
@@ -282,6 +320,7 @@ def _redact_api_name(api: str, doc: str) -> str:
     return doc
 
 
+# >> Patterns for version mentions like 'New in version 2.0' or 'v1.13'.
 _VERSION_PATTERNS = [
     re.compile(r"(?:Deprecated|Changed|Added|New)\s+(?:since|in)\s+version\s+\d+[\d.]*\s*:?", re.I),
     re.compile(r"(?:versionadded|versionchanged|deprecated)::\s*\d+[\d.]*", re.I),
@@ -294,6 +333,7 @@ _VERSION_PATTERNS = [
 ]
 
 
+# >> Deletes those version mentions, so the description doesn't say which version it comes from.
 def _scrub_versions(doc: str) -> str:
     """Remove explicit version references to prevent leakage."""
     for p in _VERSION_PATTERNS:
@@ -301,6 +341,8 @@ def _scrub_versions(doc: str) -> str:
     return doc
 
 
+# >> Builds a lookup table: function -> version -> its documentation text.
+# >> It comes from api_dictionary.parquet; the online documentation is used first, if there is any.
 def _build_doc_lookup(api_dict: pd.DataFrame) -> Dict[str, Dict[str, str]]:
     """Build ``{api: {version: doc_text}}`` preferring online over introspected."""
     online = {
@@ -321,6 +363,7 @@ def _build_doc_lookup(api_dict: pd.DataFrame) -> Dict[str, Dict[str, str]]:
     return merged
 
 
+# >> The description shown in a t2 question: documentation for that version -> description only -> name hidden -> versions deleted.
 def _prepare_t2_doc(api: str, version: str, doc_lookup: Dict[str, Dict[str, str]]) -> str:
     """Process raw docstring into a redacted description for T2 generative."""
     raw = doc_lookup.get(api, {}).get(version, "")
@@ -330,6 +373,8 @@ def _prepare_t2_doc(api: str, version: str, doc_lookup: Dict[str, Dict[str, str]
     return desc
 
 
+# >> Finds functions whose hidden-name description is exactly the same as another function's in the same module.
+# >> Those questions would have two right answers, so they are skipped (in t1 L1/L2 and in t2).
 def _find_collision_apis(
     doc_lookup: Dict[str, Dict[str, str]],
 ) -> Set[str]:
@@ -345,6 +390,7 @@ def _find_collision_apis(
     return {a for apis in key_to_apis.values() if len(apis) >= 2 for a in apis}
 
 
+# >> Openings of descriptions that say almost nothing ('Returns the ...', 'See ELU ...').
 _DOC_QUALITY_GENERIC = [
     re.compile(r"^Returns?\s+(?:the|a)\s", re.I),
     re.compile(r"^Gets?\s+(?:the|a)\s", re.I),
@@ -359,6 +405,9 @@ _DOC_QUALITY_GENERIC = [
 ]
 
 
+# >> Rates a description by how useful it is, from worst to best:
+# >> empty, stub_property, too_short, short_generic, short, medium, good, rich.
+# >> Only short, medium, good and rich are good enough to ask a question with (see _DOC_KEEP_QUALITIES below).
 def _classify_doc_quality(desc: str) -> str:
     """Classify a processed description into a quality tier."""
     if not desc:
@@ -380,6 +429,8 @@ def _classify_doc_quality(desc: str) -> str:
     return "rich"
 
 
+# >> t2 clean-up: takes the function name out of the reply and puts the module in front of it.
+# >> Example: the module is torch.nn and the model replies "ReLU" -> torch.nn.ReLU.
 def _parse_t2_leaf(text: str, prefix: str) -> str:
     """Extract the leaf component from a T2 response and reconstruct the full API path."""
     if not text or text.startswith("ERROR:"):
@@ -401,6 +452,9 @@ def _parse_t2_leaf(text: str, prefix: str) -> str:
 # Prompt composition
 # ---------------------------------------------------------------------------
 
+# >> Builds one t1 question from the template prompts/t1_<level>.txt (we use t1_L2.txt). It fills in:
+# >> the library and version, the description with the name hidden (written as # comment lines),
+# >> the code before the blank, and up to 4 lines of the code after the blank.
 def _compose_t1(row: dict, level: str, max_rc_lines: int = 4) -> str:
     tpl = _get_template(f"t1_{level}")
 
@@ -438,6 +492,8 @@ def _compose_t1(row: dict, level: str, max_rc_lines: int = 4) -> str:
     )
 
 
+# >> Builds one t2 question as 4 messages: the rules (system), a practice question, its answer,
+# >> and then the real question (library, version, module, and the description with the name hidden).
 def _compose_t2_messages(row: dict, doc_lookup: Dict[str, Dict[str, str]]) -> list:
     """Build multi-turn messages for generative T2 (with few-shot prior turn)."""
     api = row.get("api", "")
@@ -455,6 +511,7 @@ def _compose_t2_messages(row: dict, doc_lookup: Dict[str, Dict[str, str]]) -> li
     ]
 
 
+# >> Builds one t3 question from prompts/t3.txt: the library, the version and the function's name.
 def _compose_t3(row: dict) -> str:
     tpl = _get_template("t3")
     return tpl.format(lib=row.get("library", ""), version=row.get("version", ""), api=row.get("api", ""))
@@ -464,10 +521,13 @@ def _compose_t3(row: dict) -> str:
 # API calling
 # ---------------------------------------------------------------------------
 
+# >> If a request fails, try again up to 10 more times. Wait at most 60 seconds for each reply.
 MAX_RETRIES = 10
 REQUEST_TIMEOUT = 60
 
 
+# >> The settings sent with every request: the model's name, the longest reply allowed, and temperature 0
+# >> (temperature 0 = always give the most likely answer, no randomness). The gpt-5 and Claude parts don't apply to our Qwen model.
 def _build_kwargs(model: str, max_tokens: int, temperature: float) -> dict:
     is_reasoning = any(tag in model for tag in ("gpt-5", "o1", "o3", "o4"))
     is_claude = any(tag in model for tag in ("claude", "anthropic"))
@@ -482,6 +542,8 @@ def _build_kwargs(model: str, max_tokens: int, temperature: float) -> dict:
     return kwargs
 
 
+# >> Sends one question (t1 and t3 use this): the rules + a practice question + its answer + the real question.
+# >> Gives back the reply text. If all 11 tries fail it gives back an empty reply, which is later graded as wrong.
 def _call_completion(client: OpenAI, model: str, system: str, prompt: str,
                      max_tokens: int = 64, temperature: float = 0.0,
                      fewshot: list | None = None) -> str:
@@ -505,6 +567,7 @@ def _call_completion(client: OpenAI, model: str, system: str, prompt: str,
     return ""
 
 
+# >> Sends one plain question with no rules and no practice question. Not used by t1, t2 or t3.
 def _call_chat(client: OpenAI, model: str, prompt: str,
                max_tokens: int = 100, temperature: float = 0.0) -> str:
     kwargs = _build_kwargs(model, max_tokens, temperature)
@@ -527,9 +590,14 @@ def _call_chat(client: OpenAI, model: str, prompt: str,
 # Task runners
 # ---------------------------------------------------------------------------
 
+# >> The description ratings that are good enough to ask a question with.
 _DOC_KEEP_QUALITIES = {"short", "medium", "good", "rich"}
 
 
+# >> Runs t1 for every picked question, many at the same time (num_workers at once). For each question and level:
+# >> skip it at L1/L2 if its description is too poor or ambiguous; otherwise build it, send it, clean the reply, save both.
+# >> Saved columns: t1_L2_raw (the reply exactly as received), t1_L2_completion (code before the blank + cleaned reply),
+# >> t1_L2_shape_raw / t1_L2_shape (the labels before and after cleaning). A skipped question has an empty t1_L2_raw.
 def _run_t1(df: pd.DataFrame, client: OpenAI, model: str,
             levels: List[str], num_workers: int,
             max_rc_lines: int = 4,
@@ -551,6 +619,7 @@ def _run_t1(df: pd.DataFrame, client: OpenAI, model: str,
             _extract_description(str(rd.get("docstring") or "")))
         result = {"_idx": idx, "t1_doc_quality": doc_quality}
         for lv in levels:
+            # >> The skip rule: at L1 and L2, skip questions whose description is too poor or matches another function's.
             if lv in ("L1", "L2") and (
                 doc_quality not in _DOC_KEEP_QUALITIES
                 or rd.get("api_norm", "") in collision_apis
@@ -597,6 +666,7 @@ def _run_t1(df: pd.DataFrame, client: OpenAI, model: str,
     return result_df
 
 
+# >> Writes to the log how many replies were empty, repeated the code, or were clean.
 def _log_t1_metrics(df: pd.DataFrame, levels: List[str], has_t1b: bool):
     """Log fail rate and echo rate summary for T1 completions."""
     prefixes = [("t1", "T1a")]
@@ -621,6 +691,8 @@ def _log_t1_metrics(df: pd.DataFrame, levels: List[str], has_t1b: bool):
             )
 
 
+# >> Runs t2: builds each question, sends it (replies up to 60 tokens), tries again up to 10 times if it fails,
+# >> then takes the function name out of the reply. Saved columns: t2_response (the reply), t2_pred_api (the name), t2_doc_quality.
 def _run_t2(df: pd.DataFrame, client: OpenAI, model: str,
             doc_lookup: Dict[str, Dict[str, str]], num_workers: int) -> pd.DataFrame:
     kwargs_base = _build_kwargs(model, max_tokens=60, temperature=0.0)
@@ -658,6 +730,7 @@ def _run_t2(df: pd.DataFrame, client: OpenAI, model: str,
     return df.join(pd.DataFrame(results).set_index("_idx"))
 
 
+# >> Runs t3: builds each question and sends it with the rules + practice question (replies up to 150 tokens). Saved: t3_response.
 def _run_t3(df: pd.DataFrame, client: OpenAI, model: str, num_workers: int) -> pd.DataFrame:
     system = _get_template("t3_system")
     t3_fewshot = [
@@ -686,11 +759,18 @@ def _run_t3(df: pd.DataFrame, client: OpenAI, model: str, num_workers: int) -> p
 # Sampling helpers
 # ---------------------------------------------------------------------------
 
+# >> '2.1.0' -> '2.1'. Not used by the code we run.
 def _to_short_ver(v: str) -> str:
     parts = str(v).split(".")
     return f"{parts[0]}.{parts[1]}" if len(parts) >= 2 else str(v)
 
 
+# >> Picks the t1 questions (the same pick every time, because of seed 42). Two groups of functions:
+# >>   interesting = functions that changed between versions (sig_changed, version_specific): for each of their signatures,
+# >>                 up to 10 versions where it was in use, and up to 3 code examples per version
+# >>   constant    = functions that never changed: up to 1,000 picked at random (our data has at most 1,000 per library, so all are kept),
+# >>                 5 versions each picked at random, up to 3 code examples per version
+# >> Also gives back the list of functions picked; t2 and t3 use the same constant functions.
 def _sample_t1(
     t1: pd.DataFrame,
     sign_comp: pd.DataFrame,
@@ -783,10 +863,13 @@ def _sample_t1(
 # Main
 # ---------------------------------------------------------------------------
 
+# >> The whole run for one library, in order: read the question files, pick the t1 questions,
+# >> build the documentation lookup, then run each task that was asked for and save its eval_raw file.
 def main(args: Args):
     data_dir = args.data_dir or f"out/benchmark_db/{args.lib}"
     output_dir = args.output_dir or f"out/eval_benchmark/{args.lib}"
 
+    # >> Connects to the model server. The address comes from OPENAI_BASE_URL (run.sh points it at our vLLM server).
     client = OpenAI(
         api_key=os.getenv("OPENAI_API_KEY"),
         timeout=httpx.Timeout(REQUEST_TIMEOUT, connect=10.0),
@@ -813,6 +896,7 @@ def main(args: Args):
     log.info("Doc lookup: %d APIs, %d with ambiguous descriptions",
              len(doc_lookup), len(collision_apis))
 
+    # >> t1: ask the questions and save eval_raw_t1_<model>_<lib>.parquet.
     if "t1" in args.tasks:
         result = _run_t1(t1_sampled, client, args.model, list(args.levels), args.num_workers,
                          max_rc_lines=args.max_rc_lines, run_t1b=args.run_t1b,
@@ -829,6 +913,8 @@ def main(args: Args):
                            if t1_type_map.get(a) == "constant"}
     INTERESTING_TYPES = {"sig_changed", "version_specific"}
 
+    # >> t2: functions that changed, plus the constant functions t1 picked. Keep only questions whose right answer
+    # >> exists in that version (gt_exists), whose description is good enough, and isn't shared with another function. Then ask and save.
     if "t2" in args.tasks:
         df = pd.read_parquet(os.path.join(data_dir, "benchmark_t2.parquet"))
         df = df[
@@ -864,6 +950,7 @@ def main(args: Args):
         result.to_parquet(out, index=False)
         log.info("Saved T2: %s (%d rows)", out, len(result))
 
+    # >> t3: the same functions as t2, in every version with a known signature. Then ask and save.
     if "t3" in args.tasks:
         df = pd.read_parquet(os.path.join(data_dir, "benchmark_t3.parquet"))
         df = df[
@@ -880,5 +967,6 @@ def main(args: Args):
         log.info("Saved T3: %s (%d rows)", out, len(result))
 
 
+# >> When run from the command line: read the settings, then run main().
 if __name__ == "__main__":
     main(tyro.cli(Args))

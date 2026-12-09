@@ -7,3 +7,16 @@ out/figures/
 
 # Benchmark tables: rebuilt from Hugging Face with scripts/download_data.py
 out/benchmark_db/
+
+# --- Ours ------------------------------------------------------------------------------------------------------
+# Editor settings
+.vscode/
+# Temporary files (vLLM/PyTorch caches, Excel lock files, test runs with scripts/fake_server.py)
+.tmp/
+~$*.xlsx
+out/smoke-test*/
+# The full run results (~1.5 GB: every request, reply and grade) and the server logs are too big for GitHub.
+# The results are published separately on Hugging Face (see README, "Full results"); the logs stay private.
+out/*/run*/
+out/*/logs/
+out/watchdog.log

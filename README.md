@@ -1,202 +1,415 @@
-<div align="center">
+# LibEvoBench with small open models
 
-<img src="docs/static/images/banner.png" alt="LibEvoBench: Probing Temporal Knowledge Stratification in Code Generation Models" width="100%">
+By **Kaleb Gordon** ([@KGordo11](https://github.com/KGordo11)).
 
-Daniele Cipollone<sup>1,2</sup> · Sergey Titov<sup>2</sup> · Maliheh Izadi<sup>1</sup> · Egor Bogomolov<sup>2</sup> · Arie van Deursen<sup>1</sup><br>
-<sup>1</sup>Delft University of Technology · <sup>2</sup>JetBrains Research
+Do small open code models know **which version** of a Python library they are writing for? We ran the benchmark from
+the NeurIPS 2026 paper **LibEvoBench** ("Probing Temporal Knowledge Stratification in Code Generation Models",
+Cipollone, Titov, Izadi, Bogomolov, van Deursen; TU Delft + JetBrains Research) on three small open models, **three
+times each**, using the paper's own code unchanged.
 
-<p>
-<a href="https://jetbrains-research.github.io/LibEvoBench/"><img src="https://img.shields.io/badge/Project-page-0f1729?style=for-the-badge" alt="Project page"></a>
-<a href="https://neurips.cc/virtual/2026/poster/139459"><img src="https://img.shields.io/badge/NeurIPS-2026-7c3aed?style=for-the-badge" alt="NeurIPS 2026"></a>
-<a href="https://arxiv.org/abs/2606.25402"><img src="https://img.shields.io/badge/arXiv-2606.25402-b31b1b?style=for-the-badge&logo=arxiv&logoColor=white" alt="arXiv"></a>
-<a href="https://huggingface.co/datasets/JetBrains/LibEvoBench"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Dataset-JetBrains%2FLibEvoBench-ffcc4d?style=for-the-badge" alt="Dataset"></a>
-</p>
-<p>
-<img src="https://img.shields.io/badge/python-3.12%2B-3776ab?logo=python&logoColor=white" alt="Python 3.12+">
-<img src="https://img.shields.io/badge/code-Apache%202.0-blue" alt="Code: Apache 2.0">
-<img src="https://img.shields.io/badge/data-CC%20BY%204.0-lightgrey" alt="Data: CC BY 4.0">
-</p>
+This folder is the paper's code ([JetBrains-Research/LibEvoBench](https://github.com/JetBrains-Research/LibEvoBench)),
+cut down to the parts we run, plus small scripts we wrote to run it on a GPU server and to look at the results. Every
+code file explains itself in plain words. In the paper's files, our explanations are the lines starting with `# >>`;
+nothing else in them was changed (see [NOTICE](NOTICE) for the check).
 
-</div>
+## The test
+
+Three libraries (torch 1.12-2.7, numpy 1.21-2.3, scipy 1.7-1.16: 29 versions released Jun 2021 - Jun 2025) and three
+of the paper's tasks. Every question says which library version it is about (e.g. numpy 1.21): functions change
+between versions, and models often answer with another version's function.
+
+| Task | Paper's name | What the model gets | What it must answer | Questions |
+|---|---|---|---|---|
+| t1 | API-C (API Calling), level L2 | real code with a blank, a short description of the missing function (name hidden), the version | the code that fills the blank | 22,476 |
+| t2 | API-I (API Identification) | a description of a function (name hidden), the module, the version | the function's name | 39,665 |
+| t3 | SR (Signature Recall) | a function's name and the version | the function's signature (its inputs) | 55,094 |
+
+The questions are exactly the paper's (their code picks them with seed 42), sent word for word as their code builds
+them, with the paper's settings: temperature 0, "thinking" off, the same prompts and few-shot examples.
+
+## The models
+
+| Model | Made by | Size | Knowledge cutoff | Downloaded from (Hugging Face) |
+|---|---|---|---|---|
+| Qwen3.5-9B | Alibaba | 9B | not stated (released Feb 2026) | `Qwen/Qwen3.5-9B` |
+| Gemma 4 12B | Google | 12B | Jan 2025 | `google/gemma-4-12B-it` |
+| Llama 3.1 8B Instruct | Meta | 8B | Dec 2023 (15 of the 29 versions came out later) | `RedHatAI/Llama-3.1-8B-Instruct`, a byte-identical copy of `meta-llama/Llama-3.1-8B-Instruct` that doesn't need Meta's approval |
+
+Served with vLLM 0.33.0 on one NVIDIA DGX Spark (128 GB). One model's 3 runs take about 10-12 hours.
+
+## Results
+
+**EM (exact match)** = % of questions answered right: API-C and API-I = the right function name; SR = every input
+name right and none extra (the paper's SR score, the average parameter F1, is in the Excel file). Average of the 3
+runs; torch / numpy / scipy in brackets.
+
+| | API-C L2 | API-I | SR |
+|---|---|---|---|
+| Qwen3.5-9B | 39.6 (36.4 / 41.1 / 46.8) | 36.6 (36.4 / 42.5 / 32.7) | 21.4 (26.4 / 20.8 / 14.6) |
+| Gemma 4 12B | 41.4 (39.0 / 39.4 / 54.1) | 42.2 (42.8 / 46.4 / 38.4) | 20.9 (25.4 / 19.7 / 15.3) |
+| Llama 3.1 8B | 33.7 (30.3 / 36.6 / 38.4) | 30.9 (30.9 / 35.4 / 27.7) | 15.6 (22.0 / 12.0 / 8.8) |
+
+**Consistency:** the 3 runs of a model got byte-for-byte the same input (`scripts/check_inputs.py`), yet temperature 0
+on vLLM is not fully deterministic. Questions right in only 1 or 2 of the 3 runs: Qwen 1.0% (API-C) / 0.7% (API-I) /
+1.0% (SR); Gemma 0.1% / 0.03% / 0.6%; Llama 0.05% / 0.3% / 1.0%. EM moves by at most 0.3 points between runs.
+
+**`right_answers_all_3_models.xlsx`** has the 13,794 questions all 3 models got right in all 3 runs: the exact text sent,
+the right answer, every reply, and what changed in every past and future version. It also has tabs for each model
+(everything that model got right in all 3 runs). Everything is broken down per library, per run and run vs run in **`runs_1-3_comparison.xlsx`**, and the questions a
+model got right in all 3 runs, with each function's version history, are in `out/<model>/all_3_runs_right/`
+(section 4.7).
+
+**Full results** (every request exactly as sent, every reply exactly as received, every grade; ~1.5 GB): on Hugging
+Face, link to be added. Put them in `out/<model>/run1..run3/` to use the scripts below on them.
+
+## Quick start
+
+You need [uv](https://docs.astral.sh/uv/) and, to run a model, a Linux machine with an NVIDIA GPU.
+```
+uv sync --managed-python --python 3.12            # Python + the paper's packages + vLLM 0.33.0 (Linux)
+uv run python scripts/download_data.py            # the paper's questions and answer keys -> out/benchmark_db/
+```
+Look at results (any computer):
+```
+uv run --with openpyxl python scripts/compare_runs.py                       # rebuild runs_1-3_comparison.xlsx
+uv run python scripts/all_runs_right.py out/gemma-4-12b-it spark/gemma-4-12b-it   # right-in-all-3-runs files
+MODEL=gemma-4-12b-it uv run python scripts/show_questions.py run2 numpy t1 3123   # one question, in full
+```
+Run a model yourself (GPU server): section 6.
 
 ---
 
-Code models are trained on code written against many versions of a library at once. **LibEvoBench** asks whether a model knows an API *as it exists in a specific library version*. It covers **29 releases** of PyTorch, NumPy and SciPy and **13 models** from four families, with three tasks:
+## 1. What happens in a run
 
-| Task | Code name | What the model does |
-|---|---|---|
-| **API Calling** (API-C) | `t1` | Completes a real call site, at prompt levels L0 (code only) to L3 (code, docstring, version pin and parameter hint) |
-| **API Identification** (API-I) | `t2` | Names the API from a redacted description |
-| **Signature Recall** (SR) | `t3` | Writes the full signature of an API at a given version |
+`scripts/campaign.sh` does this for one model, 3 times (run1, run2, run3), with the model already running:
 
-<p align="center"><img src="docs/static/images/pipeline.png" alt="Pipeline: mine GitHub repos that pin a version, resolve call sites to versioned APIs, build per-release compatibility matrices, generate the three tasks, classify every error by matrix lookup and rank by SEUS." width="100%"></p>
+1. **Check** (`scripts/preflight.py`): 5 test questions. Is the model up? Is "thinking" off (the paper ran with it off)?
+2. For each task (API-C L2, API-I, SR) and each library (torch, then numpy, then scipy):
+   1. **Ask** (the paper's `src/eval_benchmark/run_eval.py`, run through `scripts/record.py`):
+      picks the questions (always the same ones: seed 42), fills each into a template from `prompts/`, sends it to
+      the model, tidies the reply, and saves `eval_raw_*.parquet`. `record.py` also saves every request exactly as
+      sent and every reply exactly as received, in `eval_sent_received_*.jsonl` (the paper's code doesn't keep those).
+   2. **Grade** (the paper's `src/eval_benchmark/score.py`): compares every answer with the right one using the
+      answer-key tables in `out/benchmark_db/`, and saves `eval_scored_*.parquet` (the same rows plus grade columns).
+   3. **Report** (the paper's `src/eval_benchmark/analysis.py`): counts up the grades and saves `report_*.json`.
+3. **Summary scores** (the paper's `src/eval_benchmark/seus.py`): stable vs evolving scores per task, saved as `seus_*.csv`.
+It skips what's already done, so after a crash it carries on where it stopped.
 
-## TL;DR
+`scripts/wait_and_run.sh` wraps that on the server: it waits for free memory, starts the model (`scripts/serve.sh`),
+runs `campaign.sh`, and stops the model at the end. `scripts/watchdog.sh` does that for every model in turn, by itself.
 
-- **Even SOTA models lag on version-specific knowledge**: a persistent 5–10 point gap between stable and evolving APIs that neither scale nor training recency closes.
-- **Models don't store the version as a dimension of library knowledge**: giving the target version yields no gain, while giving documentation adds +10–20 points.
-- **Failures are temporal confusion, not fabrication:** models fall back on version-agnostic, high-frequency symbols that hide the gap.
+---
 
-<p align="center"><img src="docs/static/images/results.png" alt="Dumbbell chart of stable versus evolving API scores for 13 models, ranked by SEUS. Every model scores lower on evolving APIs; the gap ranges from 5.6 to 12.6 points." width="100%"></p>
+## 2. Where everything is
 
-<details>
-<summary><b>Version-decay and prompt-level curves</b></summary>
-<br>
-<img src="docs/static/images/version-decay.png" alt="Mean score over normalized library version per model family. Stable APIs stay flat; evolving APIs fall toward the latest versions." width="100%">
-<img src="docs/static/images/prompt-levels.png" alt="API Calling accuracy across prompt levels L0 to L3: up from L0 to L1, flat from L1 to L2, up again at L3." width="100%">
-</details>
-
-The full interactive leaderboard, per library and task, is on the [project page](https://jetbrains-research.github.io/LibEvoBench/#leaderboard).
-
-This repository has the evaluation pipeline, the prompts, and the raw and scored outputs of all 13 models. Every number and figure in the paper can be recomputed from `out/` without calling any model.
-
-## Repository layout
-
+Items marked (not on GitHub) are too big or private; see Results and section 6.
 ```
-src/eval_benchmark/
-  run_eval.py     compose prompts and query a model (step 1)
-  score.py        score completions against the compatibility matrices (step 2)
-  analysis.py     error taxonomy and per-model JSON report (step 3)
-  seus.py         Software Evolution Understanding Score (step 4)
-prompts/          prompt templates for t1 (L0-L3), t2 and t3, with few-shot examples
+README.md                  this file
+LICENSE, NOTICE            the paper's Apache 2.0 license, and what we changed in their files
+CITATION.cff               how to cite the paper and this project
+pyproject.toml, uv.lock    the Python packages (the paper's file; uv.lock pins the exact versions we used)
+runs_1-3_comparison.xlsx   Excel file. Tabs: Correct answers (only questions right in all 3 runs: how many, constant / sig_changed /
+                           version_specific, unique answers, SR with and without inputs), EM overall, API-C L2 / API-I / SR (the
+                           models compared, each model's runs, run vs run), Stable vs evolving, By version, Types of answers, SEUS.
+                           Every term explained on the first tab
+                           (made by scripts/compare_runs.py; a model shows up once its results are in out/)
+right_answers_all_3_models.xlsx   Excel file: the questions right in all 3 runs, for all 3 models and for each model. Tab "One question": type a
+                           number, see that question as one page. Tabs torch / numpy / scipy: right for all 3 models,
+                           one question per row. Tabs Qwen torch ... Llama scipy: right for that model, with its replies.
+                           Every column and color explained on its Read me tab (made by scripts/right_answers.py)
+src/eval_benchmark/        THE PAPER'S CODE (unchanged; plain-word comments added)
+  run_eval.py                picks the questions, builds them, asks the model, saves the answers
+  score.py                   grades every answer
+  analysis.py                report per library
+  seus.py                    the paper's summary scores
+prompts/                   THE PAPER'S QUESTION TEMPLATES (the text around every question)
+  t1_system.txt              t1 rules           t1_fewshot_user.txt + t1_fewshot_assistant.txt  t1 practice question + answer
+  t1_L2.txt                  t1 question (level L2)
+  t2_system.txt              t2 rules           t2_fewshot_user.txt + t2_fewshot_assistant.txt  t2 practice question + answer
+  t2_user.txt                t2 question
+  t3_system.txt              t3 rules           t3_fewshot_user.txt + t3_fewshot_assistant.txt  t3 practice question + answer
+  t3.txt                     t3 question
 scripts/
-  download_data.py           fetch the benchmark from Hugging Face into out/benchmark_db/
-  plot_model_families.py     version-progression and prompt-level figures
-  plot_taxonomy_stacks.py    error-taxonomy figures
+  download_data.py           the paper's: downloaded out/benchmark_db/ from Hugging Face (ran once)
+  plot_model_families.py     the paper's: only kept because seus.py reads its list of model names
+  serve.sh                   ours: starts the model on the server
+  wait_and_run.sh            ours: waits for memory, starts the model, runs the job, stops the model
+  campaign.sh                ours: the 3-run plan (every run × API-C L2, API-I, SR × 3 libraries); skips what's done, so it can restart
+  watchdog.sh                ours: checks every 10 min: starts the plan for the next model that isn't done (Gemma, then Llama)
+  record.py                  ours: runs run_eval.py and saves every request and reply
+  preflight.py               ours: the 5-question check
+  check_inputs.py            ours: proves runs sent the model exactly the same input, so only the replies differ (prints only)
+  all_runs_right.py          ours: saves the questions right in all 3 runs, with each function's history (section 4.7)
+  right_answers.py           ours: makes right_answers_all_3_models.xlsx (run: uv run --with openpyxl python scripts/right_answers.py)
+  compare_runs.py            ours: makes runs_1-3_comparison.xlsx (run: uv run --with openpyxl python scripts/compare_runs.py)
+  show_questions.py          ours: prints questions readably: all 4 messages sent, the reply, right answer, grade (prints only)
+  fake_server.py             ours: a pretend model, for testing on the Mac
 out/
-  benchmark_db/{lib}/        benchmark tables, downloaded from Hugging Face (not tracked in git)
-  eval_benchmark/{lib}/      raw and scored model outputs for the 13 models
-docs/                        project page (GitHub Pages)
+  benchmark_db/{lib}/        THE PAPER'S DATA: questions and answer keys (section 4.1; scripts/download_data.py)
+  qwen3.5-9b/                OUR RUNS of each model (section 3), all with the same layout:
+  gemma-4-12b-it/              run1/ run2/ run3/       the 3 runs (not on GitHub: Hugging Face, see Results)
+  llama-3.1-8b-instruct/       all_3_runs_right/       only the questions right in all 3 runs (section 4.7)
+                               logs/                   the server logs, one folder per start (not on GitHub)
 ```
 
-`{lib}` is `torch`, `numpy` or `scipy`.
+---
 
-## Setup
+## 3. Our runs: `out/<model>/`
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+| Model | Folder (`<model>`) | Downloaded from (Hugging Face) | Ran |
+|---|---|---|---|
+| Qwen3.5-9B | `qwen3.5-9b` | `Qwen/Qwen3.5-9B` | 2026-11-20/21, ~11.5 h |
+| Gemma 4 12B | `gemma-4-12b-it` | `google/gemma-4-12B-it` | 2026-11-30/12-01, ~10 h |
+| Llama 3.1 8B Instruct | `llama-3.1-8b-instruct` | `RedHatAI/Llama-3.1-8B-Instruct` (an exact copy of Meta's `meta-llama/Llama-3.1-8B-Instruct`, which needs Meta's approval to download) | 2026-12-01 |
 
-```bash
-git clone https://github.com/JetBrains-Research/LibEvoBench.git
-cd LibEvoBench
-uv sync
-uv run scripts/download_data.py   # fetch the benchmark tables into out/benchmark_db/
+Each model's `run1/`, `run2/`, `run3/` each hold API-C L2, API-I and SR on torch, numpy, scipy, made by
+`scripts/campaign.sh`: the paper's run_eval.py (through record.py, which saves every request and reply), graded by
+the paper's score.py.
+
+All three runs are the same test done three separate times: same questions, same settings; only the model's replies
+differ. They're done in order (run1 first) and each run is graded as soon as it's complete. Each task's files are in
+`run<N>/{lib}/` with `t1` (API-C), `t2` (API-I) or `t3` (SR) in the name.
+
+Every run folder looks like this (example run1; `<task>` = t1, t2 or t3):
 ```
-
-## The data
-
-`out/benchmark_db/{lib}/` holds six tables per library:
-
-| File | Contents |
-|---|---|
-| `benchmark_t1.parquet` | API Calling instances |
-| `benchmark_t2.parquet` | API Identification instances |
-| `benchmark_t3.parquet` | Signature Recall instances |
-| `api_comp_matrix.parquet` | which APIs exist in which release |
-| `sign_comp_matrix.parquet` | the signature of each API in each release |
-| `api_dictionary.parquet` | the tracked APIs and their documentation |
-
-The same tables are on [Hugging Face](https://huggingface.co/datasets/JetBrains/LibEvoBench), one configuration per library and table (`torch__benchmark_t1`, `numpy__api_comp_matrix`, ...):
-
-```python
-from datasets import load_dataset
-
-ds = load_dataset("JetBrains/LibEvoBench", "torch__benchmark_t1", split="train")
+run1/
+  torch/  numpy/  scipy/                 one folder per library, each with, for every task:
+    eval_sent_received_<task>_spark_qwen3.5-9b_<lib>.jsonl   SENT + RECEIVED: every request and reply
+    eval_raw_<task>_spark_qwen3.5-9b_<lib>.parquet           the questions and the model's answers (paper's file)
+    eval_scored_<task>_spark_qwen3.5-9b_<lib>.parquet        the same + the grade of every answer (paper's file)
+    report_spark_qwen3.5-9b_<lib>.json                       counts per grade, per function type (paper's file)
+  seus_model_scores.csv  seus_library_task_scores.csv  seus_version_scores.csv
+  seus_anachronism_scores.csv  seus_taxonomy_scores.csv  the paper's summary scores (paper's files)
 ```
+The logs are in `out/<model>/logs/`, one folder
+per start (`<date>_<time>/`) with `run.log` (what the plan printed), `serve.log` (the model server) and
+`wait_and_run.log` (waiting for memory).
+How to open them in VS Code: `.jsonl`, `.json`, `.csv`, `.log` open as text; `.parquet` opens as a table
+(e.g. the Parquet Viewer extension). The served model name is `spark/<model>`, so files are named
+`..._spark_<model>_<lib>...`. The file name always says: task (`t1` = API-C, `t2` = API-I, `t3` = SR), model
+(e.g. `spark_qwen3.5-9b`), library.
 
-`out/benchmark_db/` is not stored in the repository, because the same tables are on Hugging Face. Rebuild it with `download_data.py` (files that already exist are skipped):
+---
 
-```bash
-uv run scripts/download_data.py                  # all three libraries
-uv run scripts/download_data.py --libs torch     # one library
-```
+## 4. What's in each file
 
-## Reproduce the paper's figures and scores
-
-These steps read the shipped model outputs in `out/eval_benchmark/` and the benchmark tables in `out/benchmark_db/` (downloaded during setup). They need no API key.
-
-```bash
-# SEUS leaderboard for all models and libraries (CSV next to the scored files)
-uv run -m src.eval_benchmark.seus
-
-# Version-progression curves, stable vs evolving APIs
-uv run scripts/plot_model_families.py --plot normalized-versions --libs torch numpy scipy
-
-# API Calling exact match by version, per library
-uv run scripts/plot_model_families.py --plot t1-lifecycle-L1 --lib torch
-
-# API Calling accuracy across prompt levels L0-L3, aggregated over libraries
-uv run scripts/plot_model_families.py --plot t1-staircase-aggregated --libs torch numpy scipy
-
-# Error taxonomy (API level: API-C@L2 and API-I; parameter level: API-C@L3 and SR) for one model
-uv run scripts/plot_taxonomy_stacks.py --model openai/gpt-5.1 --libs torch numpy scipy
-```
-
-Figures are written to `out/figures/`. Pass `--out <path.pdf>` to a plotting script to choose another path.
-
-## Evaluate a model
-
-The pipeline uses the OpenAI-compatible API. Set `OPENAI_API_KEY` in your environment or in a `.env` file. To reach other providers or a local server (for example a LiteLLM proxy or vLLM), also set `OPENAI_BASE_URL`:
-
-```bash
-export OPENAI_API_KEY=...
-export OPENAI_BASE_URL=https://your-proxy.example.com/   # optional
-```
-
-Run the four steps per model and library:
-
-```bash
-# 1. Prompt the model and store raw completions
-uv run -m src.eval_benchmark.run_eval --lib torch --model openai/gpt-5
-
-# 2. Score the completions
-uv run -m src.eval_benchmark.score --lib torch --model openai/gpt-5
-
-# 3. Classify errors and write a JSON report
-uv run -m src.eval_benchmark.analysis --lib torch --model openai/gpt-5
-
-# 4. Compute SEUS over every scored model
-uv run -m src.eval_benchmark.seus
-```
-
-Useful options for `run_eval` (see `--help` for all):
-
-| Option | Default | Meaning |
+### 4.1 The paper's data: `out/benchmark_db/{lib}/`
+| File | One row is | What it's for |
 |---|---|---|
-| `--tasks` | `t1 t2 t3` | tasks to run |
-| `--levels` | `L0 L1 L2 L3` | API Calling prompt levels |
-| `--num-workers` | `256` | parallel requests |
-| `--seed` | `42` | sampling seed |
+| `benchmark_t1.parquet` | one real piece of code that uses a library function | the pool of t1 questions (run_eval.py picks from it) |
+| `benchmark_t2.parquet` | one function in one version | the pool of t2 questions |
+| `benchmark_t3.parquet` | one function in one version, with its right signature | the pool of t3 questions |
+| `api_dictionary.parquet` | one function | its documentation in every version (the descriptions in t1 L2 and t2 come from here) |
+| `api_comp_matrix.parquet` | one function | one column per version (`v_1.21`, `v_2.0`, ...): True = the function exists in that version. Decides Invalid / Anachronistic / Unknown |
+| `sign_comp_matrix.parquet` | one function + one signature | one column per version: True = that was its signature in that version. Used to pick t1 questions and to grade inputs and t3 |
 
-The paper's runs use zero temperature and no thinking budget. A full run is about 172k requests per model across the three libraries.
+Function types (column `api_type`, used everywhere): `constant` = never changed; `sig_changed` = its inputs changed
+between versions; `version_specific` = it exists only in some versions. The paper calls the last two "evolving".
 
-Outputs go to `out/eval_benchmark/{lib}/`:
-
-| File | Written by |
+### 4.2 SENT and RECEIVED: `eval_sent_received_<task>_<model>_<lib>.jsonl`
+One line per question that was sent (a skipped question has no line). Each line:
+| Field | What it is |
 |---|---|
-| `eval_raw_t{1,2,3}_{model}_{lib}.parquet` | step 1 |
-| `eval_scored_t{1,2,3}_{model}_{lib}.parquet` | step 2 |
-| `report_{model}_{lib}.json` | step 3 |
+| `task`, `sample_id`, `api`, `version` | which question (`sample_id` matches the parquet files). |
+| `request` | **the full input, exactly as sent**: `model`, `max_tokens` (longest reply allowed: 64 for t1, 60 t2, 150 t3), `temperature` (0 = no randomness), `timeout`, and `messages`: |
+| `request.messages[0]` | role `system`: the rules (from `prompts/<task>_system.txt`) |
+| `request.messages[1]`, `[2]` | role `user` + `assistant`: a practice question and its right answer (from the `fewshot` templates) |
+| `request.messages[3]` | role `user`: **the real question** |
+| `received_raw` | **the reply exactly as received** |
+| `attempts`, `seconds`, `error` | how many tries it took, how long the reply took, and the error if every try failed (then the reply is empty) |
 
-`{model}` is the model name with `/` replaced by `_`, for example `openai_gpt-5.4`.
+To read questions in a clean layout (everything sent in full, the reply, the right answer, the grade):
+`uv run python scripts/show_questions.py run2 numpy t1 3123` (question 3123 = line 3123 of the .jsonl file; another
+model: put `MODEL=gemma-4-12b-it` in front).
 
-## Models in the paper
+The model server (vLLM) puts these 4 messages into the model's own chat format before the model reads them, with
+thinking turned off; the words are exactly the ones in `messages`.
 
-Scored outputs are included for these 13 models. Use the names as `--model`:
-
-| Family | Models |
+### 4.3 The answers: `eval_raw_<task>_<model>_<lib>.parquet` (made by the paper's run_eval.py)
+**t1 (API-C)**, one row per picked question (torch 16,444 · numpy 9,275 · scipy 3,948); only some are asked at L2:
+| Column | What it is |
 |---|---|
-| OpenAI | `openai/gpt-4.1`, `openai/gpt-5`, `openai/gpt-5.1`, `openai/gpt-5.4`, `openai/gpt-5.5` |
-| Anthropic | `anthropic/claude-sonnet-4-20250514`, `anthropic/claude-sonnet-4-6` |
-| Google | `vertex_ai/gemini-2.0-flash`, `vertex_ai/gemini-2.5-flash`, `vertex_ai/gemini-3-flash-preview` |
-| Qwen (open weights) | `external-collaborators/qwen3_5-35b-a3b`, `external-collaborators/qwen3_5-122b-a10b`, `external-collaborators/qwen3_5-397b-a17b` |
+| `sample_id` | the question's ID |
+| `library`, `lib_version` | the library and the version the question is about |
+| `api_norm` | the right function's full name, e.g. `numpy.broadcast_shapes` |
+| `api_type` | constant / sig_changed / version_specific (see 4.1) |
+| `group` | from the paper's data: `<lib>_direct_api` or `<lib>_indirect_api` (how the code calls the function) |
+| `prompt` | the code before the blank |
+| `code_str` | what's typed right before the blank, e.g. `np` (the blank comes after `np.`) |
+| `target` | the right answer: the original line of code |
+| `right_context_few_lines` | the code after the blank (the question shows up to 4 lines of it) |
+| `signature_at_version` | the function's signature in that version |
+| `docstring` | the function's documentation (the question shows a short part of it, with the name hidden) |
+| `repo_url`, `file_path` | where the real code came from (GitHub) |
+| `t1_doc_quality` | how useful the description is: only `short`, `medium`, `good`, `rich` get asked at L2 |
+| `t1_L2_raw` | **the model's reply as received. Empty = this question was skipped at L2** (asked: torch 11,485 · numpy 7,660 · scipy 3,331) |
+| `t1_L2_completion` | the code before the blank + the cleaned reply (this is what gets graded) |
+| `t1_L2_shape_raw`, `t1_L2_shape` | what the reply looked like before / after clean-up: clean, echo (repeated the code), verbose (too long), wrapped (in a code box), explanation (words), empty |
 
-## License
+**t2 (API-I)**: `sample_id`, `api` (the right answer), `version`, `library`, `api_type`, `gt_exists` (the right answer
+exists in that version; only these are asked), `t2_balanced` (a flag from the paper's data, not used in grading),
+`t2_response` (**the reply as received**), `t2_pred_api` (the name taken out of the reply, with the module in front),
+`t2_doc_quality` (how useful the description was).
 
-- **Code** (`src/`, `scripts/`, `prompts/`, `docs/`): Apache License 2.0, see [LICENSE](LICENSE).
-- **Data** (`out/` and the [Hugging Face dataset](https://huggingface.co/datasets/JetBrains/LibEvoBench)): [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The benchmark includes code snippets mined from public GitHub repositories with permissive licenses; each snippet remains under the license of its source repository.
+**t3 (SR)**: `sample_id`, `api`, `version`, `library`, `api_type`, `gt_signature` (the right signature),
+`t3_response` (**the reply as received**).
 
-## Citation
+### 4.4 The grades: `eval_scored_<task>_<model>_<lib>.parquet` (made by the paper's score.py)
+The same rows and columns as `eval_raw`, plus:
 
+**t1**
+| Column | What it is |
+|---|---|
+| `t1_L2_api_em` | **right or wrong** (True / False): the function name in the answer = the right one. Inputs don't count. Empty = not asked |
+| `t1_L2_api_taxonomy` | **the grade**: `correct` = Correct · `wrong_api_valid` = Invalid (a wrong function that exists in this version) · `anachronistic` = Anachronistic (exists only in other versions) · `phantom` = Unknown (not in any version the table knows; usually made up) · `no_api` (no function name in the answer) |
+| `t1_L2_pred_api_resolved` | the full name of the function the model wrote |
+| `t1_L2_pred_api_exists_versions` | the versions where that function exists |
+| `t1_L2_pred_api_temporal_direction` | for Anachronistic: `backward` (from an older version) or `forward` (newer) |
+| `t1_L2_api_leaf_es` | how similar the last part of the name is to the right one (0 to 1) |
+| `t1_L2_param_precision` / `_recall` / `_f1` | named inputs (like `dtype=`) in the answer vs in the right line (only when both have some) |
+| `t1_L2_param_correct_rate` / `_anachronistic_rate` / `_phantom_rate` | share of the answer's named inputs that are right / from another version / never existed |
+
+**t2**: `t2_api_em` (right or wrong), `t2_empty` (no name in the reply), `t2_api_taxonomy` (the grade, same names as t1).
+
+**t3**: `t3_param_f1` (**the main score**: input names in the reply vs the right signature, 0 to 1), `t3_param_precision`
+(share of the reply's inputs that are right), `t3_param_recall` (share of the right inputs the reply has),
+`t3_resp_norm` / `t3_gt_norm` (the reply and the right signature, tidied), `t3_es` (text similarity),
+`t3_best_match_version` / `t3_best_match_f1` (which version's signature the reply matches best),
+`t3_param_correct_rate` / `_anachronistic_rate` / `_phantom_rate` (share of the reply's inputs that are right / from
+another version / never existed).
+
+### 4.5 The report: `report_<model>_<lib>.json` (made by the paper's analysis.py)
+| Key | What it is |
+|---|---|
+| `augmentation_staircase.L2` | `api_em_rate` (EM), `taxonomy` (share of each grade), `param_taxonomy`, `n` (questions asked) |
+| `t1_by_api_type` | EM on constant / sig_changed / version_specific functions |
+| `l0_l1_matrix` | empty for us (needs levels L0 and L1, which we didn't run) |
+| t2 / t3 keys | appear once API-I and SR are run: EM, grades, F1, by version and function type |
+
+### 4.6 The summary scores: `seus_*.csv` (made by the paper's seus.py)
+| File | One row is | Main columns |
+|---|---|---|
+| `seus_version_scores.csv` | one library + task + version | `static_score` (average score on constant functions), `evolving_score` (average on evolving functions), `balanced_version_score` (the two combined) |
+| `seus_library_task_scores.csv` | one library + task | `static_score`, `evolving_score` (averages over versions), `anachronism_rate`, `version_stability_penalty`, `temporal_confusion_penalty`, `seus_library_task` |
+| `seus_model_scores.csv` | one model | `seus` (the overall score), and the averages of the columns above |
+| `seus_anachronism_scores.csv` | one library + task | % of Anachronistic answers on evolving functions |
+| `seus_taxonomy_scores.csv` | one library + task | a partial-credit score from the grades (a side measure, not part of SEUS) |
+
+### 4.7 Right in all 3 runs: `all_3_runs_right/<lib>/all_3_runs_right_<task>_<model>_<lib>.parquet` (made by our all_runs_right.py)
+Only the questions the model got right in run1, run2 AND run3. "Right" is the
+same rule as the Excel: API-C and API-I = right function name (`t1_L2_api_em` / `t2_api_em`), SR = whole signature
+right (`t3_param_f1` = 1). Make them again with `uv run python scripts/all_runs_right.py out/<model> spark/<model>`.
+
+The first columns are the details of each question and the function's full history; then every column of run1's
+`eval_scored` file (section 4.4); then the rest below.
+| Column | What it is | Example (numpy SR, `numpy.argmax`, asked about 1.21) |
+|---|---|---|
+| `sample_id`, `library`, `api` (`api_norm` for API-C), `api_type` | the question's id, library, the right function, its kind (constant / sig_changed / version_specific) | `numpy`, `numpy.argmax`, `sig_changed` |
+| `released` | the month the asked version came out (PyPI) | `Jun 2021` |
+| `first_version`, `last_version` | the first and last version where the function exists | `1.21`, `2.3` |
+| `history_before` | every EARLIER version, oldest first: what the function looked like and what changed from the version before it | empty (1.21 is the oldest numpy in the data) |
+| `history_asked_version` | the asked version's own line | `1.21 (Jun 2021): oldest version in the data -> (a, axis=None, out=None)` |
+| `history_after` | every LATER version, the same way | `1.22 (Dec 2021): inputs added: keepdims -> (a, axis=None, out=None, *, keepdims=<no value>) · 1.23 (Jun 2022): no change · ...` |
+| `changes_up_to_asked`, `changes_after` | only the versions where something changed, or `none` | `none`, `1.22: inputs added: keepdims` |
+| `same_inputs_in_versions` | every version where the function has exactly the asked version's input names | `1.21` |
+
+A change is one of: `ADDED`, `REMOVED`, `inputs added: ...` / `inputs removed: ...`, or `same inputs, written
+differently` (only type hints, default values, order, or the `/` and `*` marks changed). A version marked unknown is
+skipped: the next one is compared with the last known one (`since 1.22`). Random memory addresses in signatures
+(`<object at 0x7f15...>`) are ignored. The inputs are read by our own `input_names`: the paper's reader cuts at every
+comma, so `/` or a piece of a type hint counts as an input there. The paper's "constant" functions never change their
+signature, but some are only in the data from a later version on (shown as `ADDED`). In 18 rows the paper's own table
+marks the asked version as "not in the library" even though the question was asked; that's the paper's data.
+
+| Column (the rest) | What it is | Example |
+|---|---|---|
+| `reply_run2`, `reply_run3` | the reply in runs 2 and 3 (run1's is in `t1_L2_raw` / `t2_response` / `t3_response`) | `argmax(a, axis=None, out=None)` |
+| `same_reply_all_runs` | True if all 3 replies are the exact same text | True |
+| `asked_version` | the version the question is about | `1.21` |
+| `exists_in_versions` | every version where the function exists (`api_comp_matrix` = True) | `1.21 1.22 ... 2.3` |
+| `version_before`, `version_after` | the library's version just before / after the asked one (empty at the ends) | empty, `1.22` |
+| `exists_before`, `exists_after` | does the function exist in that version? (empty = no version there, or unknown) | empty, True |
+| `signature_in_asked_version` | its signature in the asked version (`sign_comp_matrix`), " \| " between several | `numpy.argmax(a, axis=None, out=None)` |
+| `signature_before`, `signature_after` | the same for the version before / after | empty, `numpy.argmax(a, axis=None, out=None, *, keepdims=<no value>)` |
+| `signature_changed_before`, `signature_changed_after` | True if the signature is different there | empty, True |
+| `inputs_changed_before`, `inputs_changed_after` | True if inputs were added or removed there | empty, True |
+| `n_signatures` | how many different signatures the function has over all versions | 2 |
+
+So in this example the model left out `keepdims` for 1.21, and `keepdims` was only added in 1.22: it knew the version.
+Careful: a "changed" signature is often only added type hints (`(path)` became `(path: str) -> str`). The input names
+are the same, so the same answer is right for both versions.
+
+Tasks in these files: `T1-L2` (API-C, score = EM), `T2` (API-I, EM), `T3` (SR, parameter F1).
+
+---
+
+## 5. How the paper's metrics are calculated
+
+- **EM (t1, t2)**: % of questions where the function name in the answer is exactly the right one
+  (`score.py`: `score_t1`, `score_t2`). For t1, the name is the part before `(`; the inputs don't count.
+- **Grades (t1, t2)**: a wrong name is looked up in `api_comp_matrix.parquet` (`score.py`: `_classify_api_taxonomy`):
+  exists in the question's version = Invalid; exists only in other versions = Anachronistic; in no version = Unknown.
+  The paper's Table 5 shows these on version_specific functions only.
+- **Parameter F1 (t3)**: the input names in the answer vs the right signature for that version (`score.py`:
+  `score_t3`, `param_f1`). precision = share of the answer's names that are right; recall = share of the right
+  names it has; F1 = the two combined (1 = perfect, 0 = none right).
+- **SEUS** (`seus.py`): for each library, task and version: static score (constant functions) and evolving score
+  (version_specific for t1 and t2; sig_changed + version_specific for t3), combined as 2·s·e / (s + e) so both have
+  to be good. Averaged over versions, then minus 0.5 × how much the evolving score jumps between versions, minus
+  0.5 × the anachronism rate. The model's SEUS is the average over all its library-task rows.
+  The paper's SEUS also includes API-C at level L3 ("T1-L3 Param"), which we didn't run, so ours is not comparable
+  to the paper's headline number yet.
+
+---
+
+## 6. Commands
+
+**Check a model's runs** (proves all 3 runs sent the model exactly the same input), then make its "right in all 3
+runs" files (section 4.7) and the Excel file:
+```
+uv run python scripts/check_inputs.py out/gemma-4-12b-it/run1 out/gemma-4-12b-it/run2 out/gemma-4-12b-it/run3
+uv run python scripts/all_runs_right.py out/gemma-4-12b-it spark/gemma-4-12b-it
+uv run --with openpyxl python scripts/compare_runs.py
+uv run --with openpyxl python scripts/right_answers.py      # needs all 3 models' results in out/
+```
+
+**Run a model 3 times on a GPU server** (each model: 3 runs × API-C L2, API-I, SR × 3 libraries = 27 pieces, about
+10-12 h on one DGX Spark). Setup once: copy this folder to the server, `uv sync --managed-python --python 3.12`
+(installs vLLM 0.33.0). `campaign.sh` does one model's pieces in order and skips the ones that are done.
+`watchdog.sh start` checks every 10 minutes: if nothing is running, it starts the next model in its `MODELS` list that
+has pieces left. When all are done it stops by itself, and nothing of ours stays in the server's memory.
+1. server, start it (once): `cd ~/LibEvoBench && bash scripts/watchdog.sh start`
+2. server, check on it:
+   ```
+   cd ~/LibEvoBench && tail -3 out/watchdog.log; for m in gemma-4-12b-it llama-3.1-8b-instruct; do echo "$m: $(MODEL=spark/$m bash scripts/campaign.sh status | head -1)"; done; L=$(ls -d out/*/logs/20* 2>/dev/null | tail -1); [ -n "$L" ] && tail -2 $L/wait_and_run.log && grep ' · ' $L/run.log | tail -3
+   ```
+3. your computer, copy the results back (`<you>@<server>` = your login on the server):
+   ```
+   for m in gemma-4-12b-it llama-3.1-8b-instruct; do rsync -av <you>@<server>:~/LibEvoBench/out/$m/ out/$m/; done
+   ```
+Stop it by hand at any time: `bash ~/LibEvoBench/scripts/watchdog.sh stop` (stops the checks, the plan and the model server).
+
+To add another model: put it in `MODELS` in `scripts/watchdog.sh` (Hugging Face id + share of GPU memory), and add a
+line for it in `ALL_MODELS` in `scripts/compare_runs.py`. If it "thinks" before answering, turn that off in
+`scripts/serve.sh` (`scripts/preflight.py` stops the run if a reply shows thinking).
+
+**Test everything without a GPU** (a pretend model that always answers `zeros(3)`):
+```
+uv run python scripts/fake_server.py &
+OPENAI_BASE_URL=http://127.0.0.1:8765/v1 MODEL=spark/smoke-test RUNS=1 LIBS=scipy TASKS=t1 bash scripts/campaign.sh
+rm -rf out/smoke-test; kill %1
+```
+
+---
+
+## 7. Credits, citation, license
+
+The benchmark, its data and the evaluation code are by Daniele Cipollone, Sergey Titov, Maliheh Izadi, Egor Bogomolov
+and Arie van Deursen (TU Delft, JetBrains Research): [code](https://github.com/JetBrains-Research/LibEvoBench),
+[data](https://huggingface.co/datasets/JetBrains/LibEvoBench) (CC BY 4.0). The dataset's authors ask that it is not
+used to train models; that goes for our result files too, since they contain its questions.
+
+If you use this, please cite their paper:
 ```bibtex
 @inproceedings{cipollone2026libevobench,
   title     = {{LibEvoBench}: Probing Temporal Knowledge Stratification
@@ -207,3 +420,5 @@ Scored outputs are included for these 13 models. Use the names as `--model`:
   year      = {2026}
 }
 ```
+
+License: Apache 2.0 ([LICENSE](LICENSE)), the same as the paper's code; [NOTICE](NOTICE) lists what we changed.

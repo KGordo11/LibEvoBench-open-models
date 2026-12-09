@@ -6,6 +6,25 @@ Usage:
     uv run -m src.eval_benchmark.seus --models openai_gpt-5.4 openai_gpt-5.5
 """
 
+# >> ==========================================================================================================
+# >> Lines that start with "# >>" were added by us to explain the code in plain words.
+# >> Everything else in this file is the paper's code, exactly as they wrote it (only comments were added).
+# >> Changed copy of a file from github.com/JetBrains-Research/LibEvoBench (Apache License 2.0); see NOTICE.
+# >> ==========================================================================================================
+# >> WHAT THIS FILE DOES: it turns the graded answers into the paper's summary scores, and saves them as CSV files
+# >> in the run folder. It reads every eval_scored_*.parquet under the folder it's given (one subfolder per library).
+# >> The idea: compare how well a model does on functions that NEVER changed ("static") with functions that DID change
+# >> between versions ("evolving"), version by version.
+# >>   T1-L2 (API-C): score = EM, evolving = version_specific functions
+# >>   T2    (API-I): score = EM, evolving = version_specific functions
+# >>   T3    (SR)   : score = parameter F1, evolving = sig_changed + version_specific functions
+# >>   T1-L3 Param  : the paper also uses API-C at level L3. We didn't run L3, so this part is missing for us.
+# >> Files it writes:
+# >>   seus_version_scores.csv     one row per library, task and version: static_score, evolving_score
+# >>   seus_library_task_scores.csv one row per library and task: the averages over versions, the penalties, seus_library_task
+# >>   seus_model_scores.csv       one row per model: the overall SEUS (the average of all its library-task rows)
+# >>   seus_anachronism_scores.csv the share of Anachronistic answers on evolving functions
+# >>   seus_taxonomy_scores.csv    a partial-credit score from the grades (a side measure, not part of SEUS)
 from __future__ import annotations
 
 import dataclasses as dc
@@ -18,7 +37,9 @@ import numpy as np
 import pandas as pd
 import tyro
 
+# >> The list of the paper's model names, used to give each model a family label (ours gets 'other').
 from scripts.plot_model_families import FAMILIES
+# >> Grades t3 answers as correct / anachronistic / phantom (see analysis.py).
 from src.eval_benchmark.analysis import classify_t3
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -29,6 +50,8 @@ log = logging.getLogger(__name__)
 # Config
 # ---------------------------------------------------------------------------
 
+# >> The settings. The two penalty numbers (0.5 and 0.5) are the paper's.
+# >> The *_weight values are only for the side measure in seus_taxonomy_scores.csv.
 @dc.dataclass
 class Args:
     """Compute SEUS from eval_scored_t{1,2,3}_*.parquet files."""
@@ -61,6 +84,7 @@ class Args:
 # Constants
 # ---------------------------------------------------------------------------
 
+# >> Which function types count as static (never changed) and which count as evolving, for each task.
 CONST_TYPES = {"constant"}
 T1_EVOLVING_TYPES = {"version_specific"}
 T2_EVOLVING_TYPES = {"version_specific"}
@@ -68,6 +92,7 @@ PARAM_EVOLVING_TYPES = {"sig_changed", "version_specific"}
 T3_EVOLVING_TYPES = {"sig_changed", "version_specific"}
 
 
+# >> Builds model name -> (family, label) from the paper's list.
 def _model_metadata() -> dict[str, tuple[str, str]]:
     out: dict[str, tuple[str, str]] = {}
     for family, models in FAMILIES.items():
@@ -83,6 +108,7 @@ MODEL_METADATA = _model_metadata()
 # Discovery and loading
 # ---------------------------------------------------------------------------
 
+# >> Finds the library subfolders that have graded files in them.
 def _discover_libs(eval_dir: Path) -> list[str]:
     libs: list[str] = []
     for child in sorted(eval_dir.iterdir()):
@@ -91,6 +117,7 @@ def _discover_libs(eval_dir: Path) -> list[str]:
     return libs
 
 
+# >> Reads the task and model from a file name. Example: eval_scored_t1_spark_qwen3.5-9b_numpy.parquet -> t1, spark_qwen3.5-9b.
 def _parse_scored_name(path: Path, lib: str) -> Optional[tuple[str, str]]:
     prefix = "eval_scored_"
     suffix = f"_{lib}.parquet"
@@ -104,6 +131,7 @@ def _parse_scored_name(path: Path, lib: str) -> Optional[tuple[str, str]]:
     return task, model_tag
 
 
+# >> Finds every model that has graded files.
 def _discover_models(eval_dir: Path, libs: list[str]) -> list[str]:
     models: set[str] = set()
     for lib in libs:
@@ -115,6 +143,7 @@ def _discover_models(eval_dir: Path, libs: list[str]) -> list[str]:
     return sorted(models)
 
 
+# >> Reads one graded file, if it exists.
 def _try_load(eval_dir: Path, lib: str, task: str, model_tag: str) -> Optional[pd.DataFrame]:
     path = eval_dir / lib / f"eval_scored_{task}_{model_tag}_{lib}.parquet"
     if not path.is_file():
@@ -122,6 +151,7 @@ def _try_load(eval_dir: Path, lib: str, task: str, model_tag: str) -> Optional[p
     return pd.read_parquet(path)
 
 
+# >> The model's family and label (a model not in the paper's list, like ours, gets family 'other').
 def _family_label(model_tag: str) -> tuple[str, str]:
     if model_tag in MODEL_METADATA:
         return MODEL_METADATA[model_tag]
@@ -132,6 +162,7 @@ def _family_label(model_tag: str) -> tuple[str, str]:
 # Score helpers
 # ---------------------------------------------------------------------------
 
+# >> Puts versions in the right order ('1.9' before '1.10').
 def _version_sort_key(version: str) -> list[int]:
     parts = []
     for part in str(version).split("."):
@@ -142,6 +173,7 @@ def _version_sort_key(version: str) -> list[int]:
     return parts
 
 
+# >> The average of a column, as a percentage.
 def _mean_pct(values: pd.Series) -> Optional[float]:
     vals = pd.to_numeric(values, errors="coerce").dropna()
     if vals.empty:
@@ -149,6 +181,7 @@ def _mean_pct(values: pd.Series) -> Optional[float]:
     return float(vals.mean()) * 100.0
 
 
+# >> The average score (in %) over only the functions of the given types.
 def _role_mean(df: pd.DataFrame, value_col: str, role_types: set[str]) -> Optional[float]:
     if "api_type" not in df.columns:
         return None
@@ -158,6 +191,8 @@ def _role_mean(df: pd.DataFrame, value_col: str, role_types: set[str]) -> Option
     return _mean_pct(sub[value_col])
 
 
+# >> Combines the static and evolving score into one number (the harmonic mean, 2*a*b / (a+b)).
+# >> It is high only when BOTH are high: a model can't make up for bad evolving answers with good static ones.
 def _harmonic_pair(static_score: Optional[float],
                    evolving_score: Optional[float]) -> Optional[float]:
     if static_score is None or evolving_score is None:
@@ -167,6 +202,7 @@ def _harmonic_pair(static_score: Optional[float],
     return float(2.0 * static_score * evolving_score / (static_score + evolving_score))
 
 
+# >> evolving / static: how much of its static score the model keeps on evolving functions (1 = all of it).
 def _ratio(evolving_score: Optional[float],
            static_score: Optional[float]) -> Optional[float]:
     if static_score is None or evolving_score is None or static_score <= 0.0:
@@ -174,6 +210,7 @@ def _ratio(evolving_score: Optional[float],
     return float(evolving_score / static_score)
 
 
+# >> The partial credit per grade, for the side measure: correct 1, Invalid 0.5, everything else 0.
 def _taxonomy_weights(args: Args) -> dict[str, float]:
     return {
         "correct": args.correct_weight,
@@ -189,6 +226,8 @@ def _taxonomy_weights(args: Args) -> dict[str, float]:
 # Version-level SEUS inputs
 # ---------------------------------------------------------------------------
 
+# >> For one library and task, for each version: static_score (average over static functions),
+# >> evolving_score (average over evolving functions), and their harmonic mean. One row per version.
 def _append_version_scores(
     rows: list[dict],
     *,
@@ -229,6 +268,7 @@ def _append_version_scores(
         })
 
 
+# >> Does the step above for each task we have: T1-L2 (column t1_L2_api_em), T1-L3 Param, T2 (t2_api_em), T3 (t3_param_f1).
 def compute_version_scores(
     eval_dir: Path,
     lib: str,
@@ -278,6 +318,7 @@ def compute_version_scores(
 # Temporal-confusion penalty
 # ---------------------------------------------------------------------------
 
+# >> Adds one row: library, task, anachronism rate.
 def _append_anachronism_row(
     rows: list[dict],
     *,
@@ -300,6 +341,7 @@ def _append_anachronism_row(
     })
 
 
+# >> The share (%) of answers graded Anachronistic, among the evolving functions.
 def _categorical_anachronism_rate(
     df: pd.DataFrame,
     taxonomy_col: str,
@@ -313,6 +355,7 @@ def _categorical_anachronism_rate(
     return float((sub[taxonomy_col].astype(str) == "anachronistic").mean()) * 100.0
 
 
+# >> Same idea for T1-L3 Param (we don't have it): the average share of anachronistic inputs.
 def _rate_anachronism_rate(
     df: pd.DataFrame,
     rate_col: str,
@@ -329,6 +372,7 @@ def _rate_anachronism_rate(
     return float(vals.mean()) * 100.0
 
 
+# >> The anachronism rate for each task we have.
 def compute_anachronism_rates(
     eval_dir: Path,
     lib: str,
@@ -380,6 +424,7 @@ def compute_anachronism_rates(
 # Taxonomy diagnostics
 # ---------------------------------------------------------------------------
 
+# >> Side measure: the average partial credit of the grades, in %.
 def _taxonomy_score(series: pd.Series, weights: dict[str, float]) -> Optional[float]:
     vals = series.dropna().astype(str)
     if vals.empty:
@@ -387,6 +432,7 @@ def _taxonomy_score(series: pd.Series, weights: dict[str, float]) -> Optional[fl
     return float(vals.map(lambda v: weights.get(v, 0.0)).mean()) * 100.0
 
 
+# >> Side measure for T1-L3 Param (we don't have it).
 def _taxonomy_rate_score(
     df: pd.DataFrame,
     columns: dict[str, str],
@@ -407,6 +453,7 @@ def _taxonomy_rate_score(
     return float(score.mean()) * 100.0
 
 
+# >> Side measure for each task, on the evolving functions. Saved in seus_taxonomy_scores.csv.
 def compute_taxonomy_diagnostics(
     eval_dir: Path,
     lib: str,
@@ -484,6 +531,13 @@ def compute_taxonomy_diagnostics(
 # Aggregation
 # ---------------------------------------------------------------------------
 
+# >> Puts it together, per library and task:
+# >>   static_score / evolving_score = the averages over versions
+# >>   balanced_mean                 = the average over versions of the harmonic mean
+# >>   version_stability_penalty     = 0.5 x how much evolving_score jumps around between versions (its standard deviation)
+# >>   temporal_confusion_penalty    = 0.5 x the anachronism rate
+# >>   seus_library_task             = balanced_mean - both penalties (never below 0)
+# >> Then per model: SEUS = the average of seus_library_task over all its libraries and tasks.
 def summarize(version_scores: pd.DataFrame,
               taxonomy_scores: pd.DataFrame,
               anachronism_scores: pd.DataFrame,
@@ -568,6 +622,7 @@ def summarize(version_scores: pd.DataFrame,
 # Main
 # ---------------------------------------------------------------------------
 
+# >> Finds the libraries and models, computes everything above, saves the 5 CSV files, and prints the model table.
 def main(args: Args) -> None:
     if args.spread_penalty < 0.0:
         raise ValueError("spread_penalty must be non-negative")
@@ -635,5 +690,6 @@ def main(args: Args) -> None:
     print(model_scores[cols].head(25).to_string(index=False, float_format=lambda x: f"{x:.2f}"))
 
 
+# >> When run from the command line: read the settings, then run main().
 if __name__ == "__main__":
     main(tyro.cli(Args))

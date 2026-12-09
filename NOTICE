@@ -1,0 +1,23 @@
+LibEvoBench with small open models
+Copyright 2026 Kaleb Gordon (GitHub: KGordo11)
+
+This project contains a changed copy of LibEvoBench
+  https://github.com/JetBrains-Research/LibEvoBench
+by Daniele Cipollone, Sergey Titov, Maliheh Izadi, Egor Bogomolov and Arie van Deursen
+(TU Delft and JetBrains Research), released under the Apache License 2.0 (see LICENSE).
+
+What we changed in their files
+  src/eval_benchmark/run_eval.py, score.py, analysis.py, seus.py,
+  scripts/download_data.py, scripts/plot_model_families.py:
+      added explanatory comment lines that start with "# >>". The code itself is unchanged.
+      Check: git diff src scripts/download_data.py scripts/plot_model_families.py | grep '^[+-]' \
+               | grep -v '^+++\|^---' | grep -vc '^+ *# >>'      (prints 0)
+  Removed (not used here): docs/ (their project website), scripts/plot_taxonomy_stacks.py, the prompt templates
+  for levels L0, L1, L3 and prompts/t2.txt, and their shipped model results (out/eval_benchmark/).
+  README.md was rewritten.
+
+Everything else in scripts/, plus runs_1-3_comparison.xlsx and out/<model>/all_3_runs_right/, was written by us and is
+also released under the Apache License 2.0.
+
+The benchmark data (downloaded with scripts/download_data.py from https://huggingface.co/datasets/JetBrains/LibEvoBench)
+is the paper's dataset, under its own license (CC BY 4.0). Our result files contain questions built from it.

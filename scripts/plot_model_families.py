@@ -13,6 +13,13 @@ Usage:
     uv run scripts/plot_model_families.py --plot t1-lifecycle-L1 --lib torch
     uv run scripts/plot_model_families.py --plot t1-staircase-aggregated --libs torch numpy scipy
 """
+# >> ==========================================================================================================
+# >> Lines that start with "# >>" were added by us to explain the code in plain words.
+# >> Everything else in this file is the paper's code, exactly as they wrote it (only comments were added).
+# >> Changed copy of a file from github.com/JetBrains-Research/LibEvoBench (Apache License 2.0); see NOTICE.
+# >> WHAT THIS FILE DOES: draws the paper's figures. We don't draw figures; we keep this file only because
+# >> seus.py uses its list of model families (FAMILIES) to label each model.
+# >> ==========================================================================================================
 from __future__ import annotations
 
 import argparse
