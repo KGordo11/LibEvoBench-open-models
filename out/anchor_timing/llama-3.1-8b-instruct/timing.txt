@@ -1,0 +1,6 @@
+model RedHatAI/Llama-3.1-8B-Instruct, 32 layers, batch 16
+behaviour: 522 passes in 74 s = 0.142 s each
+inside: 36 changes (6,048 passes) in 505 s = 14.0 s per change
+share of changes with effect >= 1 (they go inside with the default --min-effect 1): 0%
+WHOLE RUN: behaviour 72,950 passes = 2.9 h; inside about 0 changes = 0.0 h; total 2.9 h
+(if ALL 5,947 changes went inside: 23.2 h more)

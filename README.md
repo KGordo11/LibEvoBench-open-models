@@ -109,14 +109,18 @@ LICENSE, NOTICE            the paper's Apache 2.0 license, and what we changed i
 CITATION.cff               how to cite the paper and this project
 pyproject.toml, uv.lock    the Python packages (the paper's file; uv.lock pins the exact versions we used)
 runs_1-3_comparison.xlsx   Excel file. Tabs: Correct answers (only questions right in all 3 runs: how many, constant / sig_changed /
-                           version_specific, unique answers, SR with and without inputs), EM overall, API-C L2 / API-I / SR (the
+                           version_specific, unique answers, SR with and without inputs), Unique answers (the same counted as different
+                           answers: by kind, library, version, at how many versions each was right, which model got which), EM overall, API-C L2 / API-I / SR (the
                            models compared, each model's runs, run vs run), Stable vs evolving, By version, Types of answers, SEUS.
                            Every term explained on the first tab
                            (made by scripts/compare_runs.py; a model shows up once its results are in out/)
-right_answers_all_3_models.xlsx   Excel file: the questions right in all 3 runs, for all 3 models and for each model. Tab "One question": type a
+right_answers_all_3_models.xlsx   Excel file: how the libraries changed (tabs Version changes, Changes vs right answers) and the questions
+                           right in all 3 runs, for all 3 models and for each model. Tab "One question": type a
                            number, see that question as one page. Tabs torch / numpy / scipy: right for all 3 models,
                            one question per row. Tabs Qwen torch ... Llama scipy: right for that model, with its replies.
                            Every column and color explained on its Read me tab (made by scripts/right_answers.py)
+anchor_experiment.xlsx     Excel file: the anchor experiment (section 7): what gets asked, does the version move the answer, and what
+                           happens inside the model, layer by layer (made by scripts/anchor_excel.py)
 src/eval_benchmark/        THE PAPER'S CODE (unchanged; plain-word comments added)
   run_eval.py                picks the questions, builds them, asks the model, saves the answers
   score.py                   grades every answer
@@ -144,8 +148,11 @@ scripts/
   compare_runs.py            ours: makes runs_1-3_comparison.xlsx (run: uv run --with openpyxl python scripts/compare_runs.py)
   show_questions.py          ours: prints questions readably: all 4 messages sent, the reply, right answer, grade (prints only)
   fake_server.py             ours: a pretend model, for testing on the Mac
+  anchor.py                  ours: the anchor experiment (section 7): picks the questions, runs a model with transformers on a GPU
+  anchor_excel.py            ours: makes anchor_experiment.xlsx
 out/
   benchmark_db/{lib}/        THE PAPER'S DATA: questions and answer keys (section 4.1; scripts/download_data.py)
+  anchor/                    THE ANCHOR EXPERIMENT (section 7): items.parquet (what gets asked), <model>/ (its results)
   qwen3.5-9b/                OUR RUNS of each model (section 3), all with the same layout:
   gemma-4-12b-it/              run1/ run2/ run3/       the 3 runs (not on GitHub: Hugging Face, see Results)
   llama-3.1-8b-instruct/       all_3_runs_right/       only the questions right in all 3 runs (section 4.7)
@@ -402,7 +409,39 @@ rm -rf out/smoke-test; kill %1
 
 ---
 
-## 7. Credits, citation, license
+## 7. The anchor experiment (`scripts/anchor.py`)
+
+A follow-up that copies the methods of "Tracing How Language Models Integrate Temporal Anchors into Factual Recall"
+(arXiv 2611.01945, Niwa, Kaneko, Inui). There a year changes the right answer ("In 2010, Cristiano Ronaldo played for"); here
+a library version does: `numpy.argmax` has the inputs `(a, axis, out)` in numpy 1.21 and `(a, axis, out, keepdims)` in 1.22.
+The questions are the benchmark's own, word for word; only the version number in them is changed. Nothing is generated: one
+pass of the model over the question gives its preference for the next word.
+
+| Task | Items | Score |
+|---|---|---|
+| SR | every input-name change between two next-door versions asked (1,641), in the benchmark's wording and in "version first" wording (`In numpy 1.21, write the full ... signature of ...`) | the reply is written up to where the two answers split (`argmax(a, axis=None, out=None`); score = logit of the newer version's next word (`, keepdims`) minus the older one's (`)`) |
+| API-I | every function ADDED or REMOVED between next-door versions (2,293) + as many never-changed functions (controls) | log-probability of the first piece of the right name |
+| API-C L2 | the same for API-C (372) + controls | the same |
+
+Each item is asked at every version of its library (behaviour). For each change where the version moves the score the right
+way by at least 1: patching (the reference version's hidden state put into the other version's run, one layer at a time, at
+the subject and at the final position; recovery 0-1), the final position's MLPs, and attention knockout (words stopped from
+looking at the version for 9 layers), and route isolation (in every layer only the subject / only the final position / both /
+nobody may look at the version: do the two routes add up, as the paper finds?). Like the paper, it runs Llama 3.1 8B first
+(`RedHatAI/Llama-3.1-8B-Instruct`): normal attention in every layer, and every version is the same number of tokens. Qwen3.5
+has normal attention in only 8 of 32 layers, so for Qwen the knockout and route isolation only block those 8.
+Not done yet: the paper's head ablation and value injection.
+```
+uv run python scripts/anchor.py items                         # out/anchor/items.parquet (any computer)
+python scripts/anchor.py run --limit 3 --min-effect -100 --out out/anchor_timing   # GPU: time a sample (Llama 3.1 8B)
+python scripts/anchor.py run                                  # GPU: everything -> out/anchor/llama-3.1-8b-instruct/ (carries on after a stop)
+python scripts/anchor.py run --model Qwen/Qwen3.5-9B          # another model
+uv run --with openpyxl python scripts/anchor_excel.py          # anchor_experiment.xlsx
+```
+
+---
+
+## 8. Credits, citation, license
 
 The benchmark, its data and the evaluation code are by Daniele Cipollone, Sergey Titov, Maliheh Izadi, Egor Bogomolov
 and Arie van Deursen (TU Delft, JetBrains Research): [code](https://github.com/JetBrains-Research/LibEvoBench),

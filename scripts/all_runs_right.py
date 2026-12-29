@@ -71,18 +71,23 @@ def right(task, d):
 
 
 def input_names(sig):
-    """The real input names in a signature: "f(a, /, b: Union[int, str] = (1, 2)[, c])" -> {a, b, c}.
+    """The real input names in a signature, as a set: see input_list."""
+    return set(input_list(sig))
+
+
+def input_list(sig):
+    """The real input names in a signature, in order: "f(a, /, b: Union[int, str] = (1, 2)[, c])" -> [a, b, c].
     (The paper's own _param_names_from_sig cuts at EVERY comma, so "/" and bits of type hints like "str]" count as
     inputs there. Fine for its grading, wrong for telling what really changed.)"""
     sig = re.sub(r"\[\s*,", ",", sig)              # numpy writes optional inputs as "a[, b, c]"
-    names, name, in_name, depth, quote = set(), "", True, 0, None
+    names, name, in_name, depth, quote = [], "", True, 0, None
     for ch in sig[sig.find("(") + 1:] if "(" in sig else "":
         if quote:                                   # inside "..." or '...': skip until it closes
             quote = None if ch == quote else quote
         elif ch in "\"'":
             quote = ch
         elif ch == "," and (in_name or depth == 0):  # the next input starts
-            names.add(name)
+            names.append(name)
             name, in_name = "", True
         elif ch == ")" and depth == 0:              # the end of the signature
             break
@@ -94,8 +99,9 @@ def input_names(sig):
             in_name = False
         elif in_name and ch != "[":
             name += ch
-    names.add(name)
-    return {n for n in (x.strip().lstrip("*$") for x in names) if n.isidentifier() and n not in ("self", "cls")}
+    names.append(name)
+    out = [n for n in (x.strip().lstrip("*$") for x in names) if n.isidentifier() and n not in ("self", "cls")]
+    return list(dict.fromkeys(out))
 
 
 def history(lib):

@@ -28,7 +28,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter as COL
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from all_runs_right import LIBS, RELEASED, history, input_names, inputs_text, version_steps
+from all_runs_right import LIBS, RELEASED, history, input_list, input_names, inputs_text, version_steps
 
 OUT = "right_answers_all_3_models.xlsx"
 MODELS = {"Qwen3.5-9B": "qwen3.5-9b", "Gemma 4 12B": "gemma-4-12b-it", "Llama 3.1 8B": "llama-3.1-8b-instruct"}
@@ -279,6 +279,155 @@ def line(who, lib):
     return f"{lib}: {n:,} questions about {f:,} different functions (" + ", ".join(f"{t.split(' (')[0]} {k:,}" for t, k in by.items()) + ")"
 
 
+# --- Tabs "Version changes" and "Changes vs right answers": how every library changed, version by version ---------------
+# From the paper's tables (api_comp_matrix: does the function exist; sign_comp_matrix: its signature), for EVERY function
+# in the data, not only the ones in the test. Same rules as the version columns: version_steps() in all_runs_right.py.
+CUTOFF = {"Llama 3.1 8B": (2023, 12), "Gemma 4 12B": (2025, 1)}
+MON = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+STEP_KINDS = [("ADDED", "ADDED"), ("REMOVED", "REMOVED"), ("inputs ", "inputs added or removed"),
+              ("same inputs", "same inputs, written differently"), ("no change", "no change"),
+              ("exists, no signature", "exists, no signature to compare"), ("not in the library", "not in the library"),
+              ("unknown", "unknown (docs and import disagree)"), ("oldest version", "oldest version in the data"),
+              ("the versions before", "versions before unknown")]
+TASK_OF = {"t1": "API-C L2", "t2": "API-I", "t3": "SR"}
+
+
+def step_kind(text):
+    return next(name for start, name in STEP_KINDS if text.startswith(start))
+
+
+def cutoff_note(lib, v):
+    mon, yr = RELEASED[lib][v].split()
+    ym = (int(yr), MON.index(mon) + 1)
+    return ", ".join(m for m, c in CUTOFF.items() if ym > c) or ""
+
+
+def fill_table(ws, top, title, heads, rows, widths=None):
+    for c, h in enumerate([title], 1):
+        put(ws, top, 1, h, BOLD)
+    for c, h in enumerate(heads, 1):
+        put(ws, top + 1, c, h, BOLD, HEAD)
+    for i, row in enumerate(rows, top + 2):
+        for c, x in enumerate(row, 1):
+            cell = put(ws, i, c, x, BOLD if c == 1 else FONT)
+            if isinstance(x, int):
+                cell.number_format = "#,##0"
+    return top + len(rows) + 3
+
+
+vc = wb.create_sheet("Version changes", 1)
+vc.column_dimensions["A"].width = 26
+for c in range(2, 16):
+    vc.column_dimensions[COL(c)].width = 16
+put(vc, 1, 1, "HOW EACH LIBRARY CHANGED, VERSION BY VERSION (every function in the paper's data, not only the ones in the test)", TITLE)
+put(vc, 2, 1, "Each version is compared with the version before it. ADDED = new in this version; REMOVED = gone in this version; inputs "
+    "added or removed = the input NAMES changed (what SR grades); same inputs, written differently = only type hints, defaults, order or "
+    "the / and * marks changed. 'functions in the library' = the paper's table says it exists in that version.")
+vrows, kinds_seen = [], [n for _, n in STEP_KINDS]
+all_steps = {}
+for lib in LIBS:
+    versions, exists, sigs = history(lib)
+    steps = {api: version_steps(api, versions, exists, sigs) for api in exists}
+    all_steps[lib] = versions, exists, sigs, steps
+    for v in versions:
+        c = {n: 0 for n in kinds_seen}
+        for api in steps:
+            c[step_kind(steps[api][v][0])] += 1
+        vrows.append([f"{lib} {v}", RELEASED[lib][v], cutoff_note(lib, v), sum(exists[a].get(v) is True for a in exists),
+                      *[c[n] for n in kinds_seen]])
+top = fill_table(vc, 4, "Every version: how many functions changed coming INTO it", ["version", "released", "came out after the cutoff of",
+                 "functions in the library", *kinds_seen], vrows)
+
+# per library and kind of function (the paper's kind, from the questions; functions not in the test = 'not asked')
+kind = {}
+for lib in LIBS:
+    for t in TASKS:
+        d = pd.read_parquet(f"out/qwen3.5-9b/run1/{lib}/eval_scored_{t}_spark_qwen3.5-9b_{lib}.parquet",
+                            columns=["api_norm" if t == "t1" else "api", "api_type"])
+        kind.update({(lib, a): k for a, k in zip(d.iloc[:, 0], d.api_type)})
+krows = []
+for lib in LIBS:
+    versions, exists, sigs, steps = all_steps[lib]
+    for k in ["constant", "sig_changed", "version_specific", "not asked in the test"]:
+        apis = [a for a in steps if kind.get((lib, a), "not asked in the test") == k]
+        n_chg = [sum(changed for _, changed in steps[a].values()) for a in apis]
+        names = [sum(changed and t.startswith("inputs ") for t, changed in steps[a].values()) for a in apis]
+        krows.append([f"{lib} · {k}", len(apis), *[sum(x == n for x in n_chg) for n in (0, 1, 2)], sum(x >= 3 for x in n_chg),
+                      sum(x > 0 for x in names),
+                      sum(any(t.startswith("ADDED") for t, _ in steps[a].values()) for a in apis),
+                      sum(any(t.startswith("REMOVED") for t, _ in steps[a].values()) for a in apis)])
+top = fill_table(vc, top, "Every function: how many times it changed (over all versions)",
+                 ["library · kind", "functions", "never changed", "changed once", "changed twice", "changed 3+ times",
+                  "input names changed at least once", "ADDED at some version", "REMOVED at some version"], krows)
+
+# SR: every next-door pair of asked versions where the input NAMES change: was each model right (all 3 runs) before, after, both?
+right_sr = {m: set() for m in SHORT}
+for k, f in zip(SHORT, MODELS.values()):
+    for lib in LIBS:
+        d = pd.read_parquet(f"out/{f}/all_3_runs_right/{lib}/all_3_runs_right_t3_spark_{f}_{lib}.parquet", columns=["api", "asked_version"])
+        right_sr[k] |= {(lib, a, v) for a, v in zip(d.api, d.asked_version)}
+CH = ["inputs added at the end", "inputs added (it had none)", "inputs removed from the end", "changed in the middle or renamed"]
+
+
+def change_type(a, b):
+    if not a:
+        return CH[1]
+    if b[:len(a)] == a:
+        return CH[0]
+    if a[:len(b)] == b:
+        return CH[2]
+    return CH[3]
+
+
+pairs = []
+for lib in LIBS:
+    versions, exists, sigs, steps = all_steps[lib]
+    t3 = pd.read_parquet(f"out/qwen3.5-9b/run1/{lib}/eval_scored_t3_spark_qwen3.5-9b_{lib}.parquet", columns=["api", "version"])
+    for api, vs in t3.groupby("api").version:
+        av = [v for v in versions if v in set(vs)]
+        s = sigs.get(api, {})
+        for a, b in zip(av, av[1:]):
+            la = [x for sig in s.get(a, []) for x in input_list(sig)]
+            lb = [x for sig in s.get(b, []) for x in input_list(sig)]
+            if set(la) != set(lb):
+                pairs.append((lib, api, a, b, change_type(la, lb), cutoff_note(lib, b)))
+chg = wb.create_sheet("Changes vs right answers", 2)
+chg.column_dimensions["A"].width = 44
+for c in range(2, 20):
+    chg.column_dimensions[COL(c)].width = 13
+put(chg, 1, 1, "WHEN A FUNCTION'S INPUTS CHANGE, DOES THE MODEL KNOW? (SR, the questions asked about the versions right before and after the change)", TITLE)
+put(chg, 2, 1, "One row = one change: a function asked in SR at two next-door versions whose input NAMES differ. right = right in all 3 runs. "
+    "old only = right at the version before the change only (it answers the old way); new only = only after; both = right on both sides "
+    "(knows the version); neither = wrong on both. The anchor experiment uses exactly these changes.")
+
+
+def tally(sel):
+    row = [len(sel)]
+    for k in SHORT:
+        o = [(l, api, a) in right_sr[k] for l, api, a, b, *_ in sel]
+        n = [(l, api, b) in right_sr[k] for l, api, a, b, *_ in sel]
+        row += [sum(x and not y for x, y in zip(o, n)), sum(y and not x for x, y in zip(o, n)), sum(x and y for x, y in zip(o, n)),
+                sum(not x and not y for x, y in zip(o, n))]
+    return row
+
+
+rows = [[f"{lib} · {c}", *tally([p for p in pairs if p[0] == lib and p[4] == c])] for lib in LIBS for c in CH]
+rows += [[f"all 3 libraries · {c}", *tally([p for p in pairs if p[4] == c])] for c in CH]
+rows += [["all 3 libraries · every change", *tally(pairs)],
+         ["before Llama's cutoff (Dec 2023)", *tally([p for p in pairs if not p[5]])],
+         ["after Llama's cutoff only", *tally([p for p in pairs if p[5] == "Llama 3.1 8B"])],
+         ["after Gemma's cutoff (Jan 2025) too", *tally([p for p in pairs if "Gemma" in p[5]])]]
+heads = ["changes"] + [f"{k}: {x}" for k in SHORT for x in ("old only", "new only", "both", "neither")]
+top = fill_table(chg, 4, "Right in all 3 runs, before vs after each input change", ["library · type of change", *heads], rows)
+top = fill_table(chg, top, "Every change (one row each)", ["function", "library", "version before", "version after", "type of change",
+                 "came out after the cutoff of", "inputs before", "inputs after",
+                 *[f"{k}: right before" for k in SHORT], *[f"{k}: right after" for k in SHORT]],
+                 [[api, lib, a, b, c, cut, inputs_text(all_steps[lib][2].get(api, {}).get(a, [])), inputs_text(all_steps[lib][2].get(api, {}).get(b, [])),
+                   *["yes" if (lib, api, a) in right_sr[k] else "no" for k in SHORT], *["yes" if (lib, api, b) in right_sr[k] else "no" for k in SHORT]]
+                  for lib, api, a, b, c, cut in pairs])
+chg.freeze_panes = "B4"
+print("version changes:", len(vrows), "versions ·", len(pairs), "SR input changes")
+
 readme = wb.create_sheet("Read me")
 readme.column_dimensions["A"].width = 130
 total = sum(counts[ALL, l][0] for l in LIBS)
@@ -292,6 +441,10 @@ for r, (text, font, color) in enumerate([
        *[(line(k, l), FONT, None) for l in LIBS]]],
     ("", FONT, None),
     ("THE TABS", BOLD, None),
+    ("Version changes: how each library changed, version by version, for EVERY function in the paper's data (added, removed, inputs "
+     "changed, only written differently, no change), and how many times each function changed.", FONT, None),
+    ("Changes vs right answers: every SR question pair right before and after a function's inputs changed: was each model right "
+     "before, after, on both sides, or neither? One row per change at the bottom.", FONT, None),
     ("One question: pick a model (or all 3) and a library, type a number, see everything about that question on one page.", FONT, None),
     ("torch, numpy, scipy: the questions all 3 models got right, one per row.", FONT, None),
     ("Qwen torch ... Llama scipy: the questions THAT model got right, with only its replies. Each tab has its own question numbers.", FONT, None),

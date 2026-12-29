@@ -108,6 +108,9 @@ lines = [
     ("TABS", BOLD),
     ("Correct answers: only questions right in ALL 3 runs: how many, how many are constant / sig_changed / version_specific, how many answers "
      "are unique, and for SR how many have inputs.", None),
+    ("Unique answers: the same correct answers counted as DIFFERENT ANSWERS instead of questions (one function asked at many versions "
+     "and, in API-C, with several pieces of code counts once): by kind, by library, at how many versions each answer was right, whether "
+     "it was right at every version it was asked at, by version, and which model got which answers.", None),
     ("EM overall: for each task, questions right, questions asked, and EM (right / asked), per library and for all 3 "
      "libraries, for every model's run1, run2, run3 and '3 runs' (all 3 runs' answers counted together = the average of "
      "the three EMs). The chart compares the models.", None),
@@ -436,8 +439,11 @@ def asked_load(t, lib):
     d = pd.read_parquet(grade_file(MODELS[0][1], "run1", t, lib)).set_index("sample_id")
     if t == "t1":
         d = d[d.t1_L2_raw.notna()]
+    answer = d["api_norm" if t == "t1" else "api"]
+    if t == "t3":                     # the same answer rule as right3()
+        answer = answer + d.gt_signature.map(lambda s: "(" + ", ".join(sorted(input_names(s))) + ")")
     return pd.DataFrame({"kind": d.api_type, "version": d["lib_version" if t == "t1" else "version"].map(lambda v: ".".join(str(v).split(".")[:2])),
-                         "evolving": d.api_type.isin(EVOLVING[t]), "stable": d.api_type == "constant"})
+                         "evolving": d.api_type.isin(EVOLVING[t]), "stable": d.api_type == "constant", "answer": answer})
 
 
 FULL = {(t, l): asked_load(t, l) for t, _, _ in EM_TASKS for l in LIBS}
@@ -626,8 +632,195 @@ for m, f, _ in MODELS:
     top = seus_table(top, f"{m}: each task and library", [f"{n} · {l}" for _, n, l in pairs],
                      [[float(s.loc[(c, l)]["seus_library_task" if k == "seus" else k]) for k, _ in SEUS] for c, _, l in pairs])
 
+# --- Tab "Unique answers": the correct answers counted as DIFFERENT ANSWERS, not as questions -------------------------
+# The same answer is asked many times: the same function at up to 10 versions (all tasks) and, in API-C, up to 3 pieces of
+# code per version. So 8,776 correct API-C questions are only 1,854 different answers. This tab counts answers.
+# Only questions right in ALL 3 runs. answer = the function (API-C, API-I) or the function + its input names (SR).
+ws = wb.create_sheet("Unique answers", 2)
+ws.column_dimensions["A"].width = 34
+notes(ws, ["Only questions right in ALL 3 runs, counted as DIFFERENT ANSWERS instead of questions. answer = the function (API-C, API-I); "
+           "for SR the function with its input names (a new input = a new answer). 'All 3 models' = questions right in all 9 runs.",
+           "Why there are far fewer answers than questions: the test asks the same function at up to 10 versions, and API-C asks up to 3 "
+           "different pieces of code for each version. The tables below split that up.",
+           "unique answer = right on exactly one question. kind = constant (never changed) / sig_changed (inputs changed) / "
+           "version_specific (only in some versions)."])
+ANS = [*WHO, ASKED]
+
+
+def right_rows(w, t, l):
+    """The questions (rows of FULL) that w got right in all 3 runs; ASKED = every question asked."""
+    a = FULL[t, l]
+    return a if w == ASKED else a[a.index.isin(R3[w, t, l].index)]
+
+
+def kind_of(d):
+    """One kind per answer (a function has one kind)."""
+    return d.drop_duplicates("answer").set_index("answer").kind
+
+
+# Table 1: questions -> different (answer, version) -> different answers, each by kind
+U_HEADS = ["correct questions", "different answer + version", "different answers", *[f"answers: {k}" for k in KINDS],
+           "unique answers (right on only 1 question)", *[f"unique: {k}" for k in KINDS], "answers right on 2+ questions"]
+
+
+def unique_counts(t):
+    def count(w, l):
+        d = right_rows(w, t, l)
+        n, kind = d.answer.value_counts(), kind_of(d)
+        once = kind.loc[n[n == 1].index]
+        return [len(d), len(d.drop_duplicates(["answer", "version"])), len(n), *[int((kind == k).sum()) for k in KINDS],
+                int(len(once)), *[int((once == k).sum()) for k in KINDS], int((n > 1).sum())]
+    return count
+
+
+def per_kind_table(ws, top, title, heads, count):
+    """Rows: for each of ANS, 'all kinds' (formula: the 3 kinds added up), then each kind. All 3 libraries together.
+    count(w, kind) gives one row of numbers. Returns {w: its 'all kinds' row} and the next free row."""
+    rows = [f"{w} · {k}" for w in ANS for k in ["all kinds", *KINDS]]
+    vals = [[None] * len(heads) if k is None else count(w, k) for w in ANS for k in [None, *KINDS]]
+    r0, c0 = table(ws, top, 1, title, rows, heads, vals, "#,##0")
+    tot = {}
+    for i, w in enumerate(ANS):
+        r = tot[w] = r0 + 4 * i
+        for j in range(len(heads)):
+            c = ws.cell(r, c0 + j, f"=SUM({ref(r + 1, c0 + j)}:{ref(r + 3, c0 + j)})")
+            c.font, c.number_format = BOLD, "#,##0"
+        for j in range(len(heads) + 1):
+            ws.cell(r, 1 + j).fill = TOTAL_FILL
+    return tot, r0 + len(rows) + 2
+
+
+def versions_right(t, w):
+    """Per answer (all 3 libraries): how many versions it was asked at, and right at."""
+    asked = pd.concat([FULL[t, l] for l in LIBS])
+    right = pd.concat([right_rows(w, t, l) for l in LIBS])
+    vr = right.groupby("answer").version.nunique()
+    va = asked.groupby("answer").version.nunique().loc[vr.index]
+    return vr, va, kind_of(right)
+
+
+glance_top = 5
+top = glance_top + 3 * len(ANS) + 5
+glance = {}
+for t, tname, rdef in EM_TASKS:
+    ws.cell(top, 1, f"{tname}  (right = {rdef})").font = TITLE
+    tot1, top = count_table(ws, top + 1, f"{tname} · 1. From correct questions to different answers, by library", U_HEADS,
+                            unique_counts(t), ANS)
+    extra_columns(ws, top - 4 * len(ANS) - 2, 4 * len(ANS), 2 + len(U_HEADS), ["questions per answer", "unique % of answers"],
+                  [lambda r: f'=IF(D{r}=0,"",B{r}/D{r})', lambda r: f'=IF(D{r}=0,"",H{r}/D{r})'], ["0.0", PCT])
+
+    # 2. at how many versions was each answer right
+    def by_nver(w, k):
+        if w == ASKED:
+            a = pd.concat([FULL[t, l] for l in LIBS])
+            nv, kind = a.groupby("answer").version.nunique(), kind_of(a)
+        else:
+            nv, _, kind = versions_right(t, w)
+        nv = nv[kind.loc[nv.index] == k]
+        return [int((nv == v).sum()) for v in range(1, 11)]
+    tot2, top = per_kind_table(ws, top, f"{tname} · 2. Why answers repeat: at how many different versions was the answer right? "
+                               "(questions asked: at how many versions it was asked)", [f"{v} version{'s' * (v > 1)}" for v in range(1, 11)], by_nver)
+
+    # 3. right at every version it was asked at, or only some
+    def every(w, k):
+        vr, va, kind = versions_right(t, w)
+        sel = kind.loc[vr.index] == k
+        vr, va = vr[sel], va[sel]
+        return [len(vr), int((va == 1).sum()), int((va > 1).sum()), int(((va > 1) & (vr == va)).sum()), int((vr < va).sum())]
+    ANS_SAVE = ANS
+    ANS = WHO                                     # 'questions asked' has nothing to be right or wrong here
+    tot3, top = per_kind_table(ws, top, f"{tname} · 3. Was the answer right at EVERY version it was asked at, or only some?",
+                               ["different answers right", "asked at only 1 version", "asked at 2+ versions",
+                                "2+ versions: right at ALL of them", "right at only SOME of its versions"], every)
+    extra_columns(ws, top - 4 * len(ANS) - 2, 4 * len(ANS), 7, ["% right at all (of 2+ versions)"],
+                  [lambda r: f'=IF(D{r}=0,"",E{r}/D{r})'], [PCT])
+    ANS = ANS_SAVE
+
+    # 3b. API-C only: the same function and version asked with up to 3 pieces of code
+    if t == "t1":
+        def ways(w, k):
+            d = pd.concat([right_rows(w, t, l) for l in LIBS])
+            d = d[d.kind == k]
+            per = d.groupby(["answer", "version"]).size()
+            return [len(per), *[int((per == n).sum()) for n in (1, 2, 3)]]
+        _, top = per_kind_table(ws, top, "API-C L2 · 3b. Asked in different ways: for each answer + version, how many of its pieces of "
+                                "code (up to 3) were right", ["answer + version", "1 piece of code", "2 pieces", "3 pieces"], ways)
+    glance[t] = tot1, tot3
+
+    # 4. by version
+    vrows, vvals = [], []
+    for l in LIBS:
+        for v in RELEASED[l]:
+            asked = FULL[t, l][FULL[t, l].version == v]
+            row = [RELEASED[l][v], asked.answer.nunique()]
+            for w in WHO:
+                d = right_rows(w, t, l)
+                only = d.groupby("answer").version.nunique()
+                here = d[d.version == v]
+                k = kind_of(here)
+                row += [here.answer.nunique(), *[int((k == x).sum()) for x in KINDS],
+                        int((only.loc[here.answer.unique()] == 1).sum()) if len(here) else 0]
+            vrows.append(f"{l} {v}")
+            vvals.append(row)
+    vh = ["released", "different answers asked"] + [f"{w}: {x}" for w in WHO for x in
+                                                    ["answers right", *KINDS, "right ONLY at this version"]]
+    r0, _ = table(ws, top, 1, f"{tname} · 4. By version: different answers right at each version", vrows, vh, vvals, "#,##0")
+    pc = 2 + len(vh)
+    extra_columns(ws, r0, len(vrows), pc, [f"{w}: % of answers asked" for w in WHO],
+                  [lambda r, j=j: f'=IF(C{r}=0,"",{COL(4 + 5 * j)}{r}/C{r})' for j in range(len(WHO))], [PCT] * len(WHO))
+    for r in range(r0, r0 + len(vrows)):          # undo the every-4th-row shading extra_columns does
+        for j in range(len(WHO)):
+            ws.cell(r, pc + j).font, ws.cell(r, pc + j).fill = Font(name=ARIAL), PatternFill()
+    ch = LineChart()
+    ch.title = f"{tname}: % of the answers asked at that version that were right in all 3 runs"
+    for j in range(len(WHO)):
+        ch.add_data(Reference(ws, min_col=pc + j, min_row=r0 - 1, max_row=r0 + len(vrows) - 1), titles_from_data=True)
+    ch.set_categories(Reference(ws, min_col=1, min_row=r0, max_row=r0 + len(vrows) - 1))
+    for k, s_ in enumerate(ch.series):
+        s_.graphicalProperties.line.solidFill = (MODEL_COLORS + ["3A3A38"])[k]
+        s_.graphicalProperties.line.width = 22000
+        s_.smooth = False
+    pct_axis(ch, 0.8)
+    finish(ch, 9, 28)
+    ws.add_chart(ch, f"{COL(pc + len(WHO) + 1)}{top}")
+    top = r0 + len(vrows) + 3
+
+    # 5. which model got which answers
+    rows5, vals5 = [], []
+    for l in LIBS:
+        asked = set(FULL[t, l].answer)
+        got = {m: set(R3[m, t, l].answer) for m in OUR}
+        n = {a: sum(a in got[m] for m in OUR) for a in asked}
+        rows5.append(l)
+        vals5.append([len(asked), sum(x == 3 for x in n.values()), sum(x == 2 for x in n.values()),
+                      *[len(got[m] - set().union(*[got[o] for o in OUR if o != m])) for m in OUR], sum(x == 0 for x in n.values())])
+    r0, c0 = table(ws, top, 1, f"{tname} · 5. Which model got which answers (an answer counts for a model if it got at least one of "
+                   "its questions right in all 3 runs)", [*rows5, "all 3 libraries"],
+                   ["different answers asked", "right by all 3 models", "right by exactly 2", *[f"right ONLY by {m}" for m in OUR],
+                    "right by none"], vals5 + [[None] * (4 + len(OUR))], "#,##0")
+    for j in range(4 + len(OUR)):
+        c = ws.cell(r0 + 3, c0 + j, f"=SUM({ref(r0, c0 + j)}:{ref(r0 + 2, c0 + j)})")
+        c.font, c.number_format = BOLD, "#,##0"
+    top = r0 + 6
+
+# At a glance (top of the tab): every number points at the 'all 3 libraries' / 'all kinds' rows above
+g_rows, g_vals = [], []
+for t, tname, _ in EM_TASKS:
+    tot1, tot3 = glance[t]
+    for w in ANS:
+        g_rows.append(f"{tname} · {w}")
+        r1 = tot1[w]
+        row = [f"=B{r1}", f"=C{r1}", f"=D{r1}", f"=H{r1}", f'=IF(D{r1}=0,"",H{r1}/D{r1})', f'=IF(D{r1}=0,"",B{r1}/D{r1})']
+        row += [f'=IF(D{tot3[w]}=0,"",E{tot3[w]}/D{tot3[w]})' if w in tot3 else None]
+        g_vals.append(row)
+g0, _ = table(ws, glance_top, 1, "At a glance (all 3 libraries)", g_rows,
+              ["correct questions", "different answer + version", "different answers", "unique answers", "unique % of answers",
+               "questions per answer", "answers asked at 2+ versions: % right at ALL of them"], g_vals, "#,##0")
+for r in range(g0, g0 + len(g_rows)):
+    ws.cell(r, 6).number_format, ws.cell(r, 7).number_format, ws.cell(r, 8).number_format = PCT, "0.0", PCT
+
 # Tab order
-ORDER = ["Read me", "Correct answers", "EM overall", *[n for _, n, _ in EM_TASKS], "Stable vs evolving", "By version", "Types of answers", "SEUS"]
+ORDER = ["Read me", "Correct answers", "Unique answers", "EM overall", *[n for _, n, _ in EM_TASKS], "Stable vs evolving", "By version", "Types of answers", "SEUS"]
 wb._sheets.sort(key=lambda w: ORDER.index(w.title))
 
 # --- Widths, fonts, save ---------------------------------------------------------------------------------------
