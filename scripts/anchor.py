@@ -363,6 +363,12 @@ def forward(model, ids, n_rows=1, hidden=False):
     return logits, (out.hidden_states if hidden else None)
 
 
+def save(df, path):
+    """Write under another name first, so a stopped run never leaves a half-written piece."""
+    df.to_parquet(path + ".tmp", index=False)
+    os.replace(path + ".tmp", path)
+
+
 def run(args):
     import torch
     items = pd.read_parquet(ITEMS)
@@ -375,7 +381,8 @@ def run(args):
     os.makedirs(f"{folder}/behaviour", exist_ok=True)
     os.makedirs(f"{folder}/inside", exist_ok=True)
     tok, model, device, n_layers, types, mlp_out = load_model(args.model)
-    full_layers = [i for i, t in enumerate(types) if t == "full_attention"]
+    # sliding_attention (Gemma) = normal attention over the last ~1,000 words: words can be blocked there too. Not in linear attention (Qwen).
+    full_layers = [i for i, t in enumerate(types) if t in ("full_attention", "sliding_attention")]
     print(f"model {args.model} on {device}: {n_layers} layers, normal attention in {len(full_layers)}", flush=True)
     clock = {"behaviour passes": 0, "behaviour s": 0.0, "inside passes": 0, "inside s": 0.0, "changes inside": 0}
     versions = {lib: history(lib)[0] for lib in LIBS}
@@ -401,12 +408,12 @@ def run(args):
                                          tokens=len(ids), ref_token=tok.decode([c_ref]),
                                          ctr_token=tok.decode([c_ctr]) if c_ctr is not None else ""))
                         clock["behaviour passes"] += 1
-            pd.DataFrame(rows).to_parquet(path, index=False)
+            save(pd.DataFrame(rows), path)
             clock["behaviour s"] += time.time() - t0
             print(f"behaviour {t} {lib} piece {p0 // PIECE}: {len(rows)} passes, {time.time() - t0:.0f} s", flush=True)
 
     # 2. inside the model, for the changes where the version moves the score the right way enough
-    beh = pd.concat([pd.read_parquet(f"{folder}/behaviour/{f}") for f in sorted(os.listdir(f"{folder}/behaviour"))])
+    beh = pd.concat([pd.read_parquet(f"{folder}/behaviour/{f}") for f in sorted(os.listdir(f"{folder}/behaviour")) if f.endswith(".parquet")])
     for (t, lib), d in items[~items.change.str.startswith("control")].groupby(["task", "library"]):
         for p0 in range(0, len(d), PIECE):
             path = f"{folder}/inside/{t}_{lib}_{p0 // PIECE:03d}.parquet"
@@ -422,7 +429,7 @@ def run(args):
                         continue
                     rows += inside(tok, model, item, form, n_layers, full_layers, mlp_out, args, clock)
                     clock["changes inside"] += 1
-            pd.DataFrame(rows, columns=["item", "form", "what", "where", "layer", "score", "p_ref"]).to_parquet(path, index=False)
+            save(pd.DataFrame(rows, columns=["item", "form", "what", "where", "layer", "score", "p_ref"]), path)
             clock["inside s"] += time.time() - t0
             print(f"inside {t} {lib} piece {p0 // PIECE}: {len(rows)} rows, {time.time() - t0:.0f} s", flush=True)
     timing(folder, items, beh, clock, args, n_layers)
@@ -519,7 +526,9 @@ def timing(folder, items, beh, clock, args, n_layers):
              f"WHOLE RUN: behaviour {n_beh:,} passes = {n_beh * per_b / 3600:.1f} h; inside about {passed * n_changes:,.0f} changes = "
              f"{passed * n_changes * per_c / 3600:.1f} h; total {(n_beh * per_b + passed * n_changes * per_c) / 3600:.1f} h",
              f"(if ALL {n_changes:,} changes went inside: {n_changes * per_c / 3600:.1f} h more)"]
-    open(f"{folder}/timing.txt", "w").write("\n".join(lines) + "\n")
+    if not (clock["behaviour passes"] and clock["changes inside"]):      # a resumed run measured only one step: no total to give
+        lines = lines[:3]
+    open(f"{folder}/timing.txt", "a").write("\n".join([time.strftime("%Y-%m-%d %H:%M"), *lines]) + "\n")
     print("\n".join(lines))
 
 

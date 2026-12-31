@@ -149,6 +149,8 @@ scripts/
   show_questions.py          ours: prints questions readably: all 4 messages sent, the reply, right answer, grade (prints only)
   fake_server.py             ours: a pretend model, for testing on the Mac
   anchor.py                  ours: the anchor experiment (section 7): picks the questions, runs a model with transformers on a GPU
+  anchor_all.py              ours: runs anchor.py for all 3 models by itself on the server, and checks and repairs the files
+  anchor.sh                  ours: the one command that starts anchor_all.py from the Mac and brings the results back
   anchor_excel.py            ours: makes anchor_experiment.xlsx
 out/
   benchmark_db/{lib}/        THE PAPER'S DATA: questions and answer keys (section 4.1; scripts/download_data.py)
@@ -424,7 +426,7 @@ pass of the model over the question gives its preference for the next word.
 | API-C L2 | the same for API-C (372) + controls | the same |
 
 Each item is asked at every version of its library (behaviour). For each change where the version moves the score the right
-way by at least 1: patching (the reference version's hidden state put into the other version's run, one layer at a time, at
+way by at least 0.25: patching (the reference version's hidden state put into the other version's run, one layer at a time, at
 the subject and at the final position; recovery 0-1), the final position's MLPs, and attention knockout (words stopped from
 looking at the version for 9 layers), and route isolation (in every layer only the subject / only the final position / both /
 nobody may look at the version: do the two routes add up, as the paper finds?). Like the paper, it runs Llama 3.1 8B first
@@ -432,10 +434,11 @@ nobody may look at the version: do the two routes add up, as the paper finds?). 
 has normal attention in only 8 of 32 layers, so for Qwen the knockout and route isolation only block those 8.
 Not done yet: the paper's head ablation and value injection.
 ```
+scripts/anchor.sh                                             # EVERYTHING below for all 3 models: starts it on the GPU server, checks it, brings it back
 uv run python scripts/anchor.py items                         # out/anchor/items.parquet (any computer)
 python scripts/anchor.py run --limit 3 --min-effect -100 --out out/anchor_timing   # GPU: time a sample (Llama 3.1 8B)
-python scripts/anchor.py run                                  # GPU: everything -> out/anchor/llama-3.1-8b-instruct/ (carries on after a stop)
-python scripts/anchor.py run --model Qwen/Qwen3.5-9B          # another model
+python scripts/anchor.py run --min-effect 0.25                # GPU: everything -> out/anchor/llama-3.1-8b-instruct/ (carries on after a stop)
+python scripts/anchor.py run --min-effect 0.25 --model Qwen/Qwen3.5-9B   # another model
 uv run --with openpyxl python scripts/anchor_excel.py          # anchor_experiment.xlsx
 ```
 

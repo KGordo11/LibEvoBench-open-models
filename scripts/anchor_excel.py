@@ -6,7 +6,7 @@ the questions it asks (out/anchor/items.parquet) and, for every model that has r
     uv run --with openpyxl python scripts/anchor_excel.py              # [root folder, default out/anchor]
 
 Tabs: Read me · Setup (what gets asked, with examples) · Behaviour (does the version move the answer?) · By version (the score at
-every version, lined up on the change) · Inside the model (patching, MLPs, knockout, by layer) · Every change (one row each) ·
+every version, lined up on the change) · Inside the model (patching, MLPs, knockout, by layer) · Changes <model> (one row each) ·
 Timing. A model shows up once out/anchor/<model>/behaviour/ has files. Counts are numbers; every % of a count is a formula.
 """
 import json
@@ -26,6 +26,7 @@ ROOT = sys.argv[1] if len(sys.argv) > 1 else "out/anchor"
 OUT = "anchor_experiment.xlsx" if ROOT == "out/anchor" else os.path.join(ROOT, "anchor_experiment.xlsx")
 TASKS = {"t1": "API-C L2", "t2": "API-I", "t3": "SR"}
 ARIAL = "Arial"
+CUT = 0.25          # the --min-effect used for the inside-the-model run
 BOLD, TITLE, NOTE = Font(name=ARIAL, bold=True), Font(name=ARIAL, bold=True, size=14), Font(name=ARIAL, italic=True, color="555555")
 HEAD = PatternFill("solid", fgColor="DDE5F0")
 COLORS = ["2A78D6", "EB6834", "6250D6", "1BAF7A", "3A3A38", "D6A62A"]
@@ -129,7 +130,7 @@ for i, (x, f) in enumerate([
     ("TABS", BOLD),
     ("Setup: what gets asked, with one full example per task. Behaviour: does the version move the answer (per task, library, type of "
      "change). By version: the average score at every version, lined up on the change. Inside the model: patching and knockout, layer by "
-     "layer. Every change: one row each. Timing: how long each model took.", None),
+     "layer. Changes (one tab per model): one row each. Timing: how long each model took.", None),
     ("", None),
     ("MODELS WITH RESULTS: " + (", ".join(MODELS) if MODELS else "none yet (run scripts/anchor.py run on the GPU server)"), BOLD),
     ("Made by scripts/anchor_excel.py from out/anchor/items.parquet and out/anchor/<model>/ (made by scripts/anchor.py).", None),
@@ -199,9 +200,10 @@ ws_b.column_dimensions["A"].width = 52
 notes(ws_b, ["Does the version move the answer the right way? effect = score at the reference version - score at the contrast version "
              "(SR: in logits, API: in log-probability). Controls (never-changed functions): the score at the asked version minus the "
              "next version's, where nothing changed: that is how much the score moves by chance.",
-             "right way = effect above 0. right on both sides = the paper's filter (see Read me)."])
+             "right way = effect above 0. right on both sides = the paper's filter (see Read me).",
+             "39 SR changes (35 scipy, 4 torch) are left out: one input name starts the other, so there is no single next word to compare."])
 per_item = {}
-top = 4
+top = 6
 for m in MODELS:
     b = beh_all[m]
     rec = []
@@ -236,10 +238,10 @@ for m in MODELS:
                     vals.append([len(d), round(d.score_ref.mean(), 3), round(d.score_ctr.mean(), 3), round(d.effect.mean(), 3),
                                  round(d.effect.median(), 3), int((d.effect > 0).sum()), None,
                                  None if ch.startswith("control") else int(d.right_both.fillna(False).astype(bool).sum()),
-                                 None, int((d.effect >= 1).sum())])
+                                 None, int((d.effect >= CUT).sum())])
     r0, nxt = table(ws_b, top, 1, f"{m}: does the version move the answer?", rows,
                     ["items", "avg score, reference version", "avg score, contrast version", "avg effect", "median effect",
-                     "right way (effect > 0)", "right way %", "right on both sides", "right on both %", "effect >= 1 (goes inside)"],
+                     "right way (effect > 0)", "right way %", "right on both sides", "right on both %", f"effect >= {CUT} (goes inside)"],
                     vals, ["#,##0", "0.000", "0.000", "0.000", "0.000", "#,##0", "0.0%", "#,##0", "0.0%", "#,##0"])
     for i, row in enumerate(rows):
         rr = r0 + i
@@ -300,7 +302,7 @@ ws_i = wb.create_sheet("Inside the model")
 ws_i.column_dimensions["A"].width = 12
 notes(ws_i, ["Route isolation: nothing after the version may look at it, in any layer, except the subject / the final position / both. "
              "Valid for models with normal attention in every layer (Llama); for Qwen3.5 it only blocks 8 of 32 layers.",
-             "Only the changes where the version moved the score the right way by at least 1 (the run's --min-effect). Averages over those changes.",
+             f"Only the changes where the version moved the score the right way by at least {CUT} (the run's --min-effect). Averages over those changes.",
              "patching recovery (the paper's R): run the contrast question, put in the reference run's hidden state at ONE layer at one position. "
              "1 = the whole effect comes back, 0 = nothing. A high value at the subject means the version information sits in the subject at that layer.",
              "knockout (the paper's delta p): run the reference question, stop these words from looking at the version for 9 layers around this one. "
@@ -358,24 +360,20 @@ for m in MODELS:
 for c in range(2, 7):
     ws_i.column_dimensions[COL(c)].width = 15
 
-# Every change
-ws_e = wb.create_sheet("Every change")
-heads = ["model", "task", "wording", "library", "function", "kind", "change", "reference version", "contrast version",
+# Every change: one tab per model
+heads = ["task", "wording", "library", "function", "kind", "change", "reference version", "contrast version",
          "score, reference", "score, contrast", "effect", "right on both sides", "highest - lowest score over all versions"]
-for j, h in enumerate(heads, 1):
-    c = ws_e.cell(1, j, h)
-    c.font, c.fill, c.alignment = BOLD, HEAD, Alignment(wrap_text=True)
-r = 2
 for m in MODELS:
+    ws_e = wb.create_sheet(f"Changes {m}"[:31])
+    ws_e.append(heads)
+    for c in ws_e[1]:
+        c.font, c.fill, c.alignment = BOLD, HEAD, Alignment(wrap_text=True)
     for x in per_item[m].itertuples():
-        for j, v in enumerate([m, TASKS[x.task], x.form, x.library, x.api, x.kind, x.change, x.v_ref, x.v_ctr, round(x.score_ref, 4),
-                               round(x.score_ctr, 4), round(x.effect, 4), "" if x.right_both is None else ("yes" if x.right_both else "no"),
-                               round(x.spread, 4)], 1):
-            ws_e.cell(r, j, v)
-        r += 1
-ws_e.freeze_panes, ws_e.auto_filter.ref = "A2", f"A1:{COL(len(heads))}{max(r - 1, 1)}"
-for j, w in enumerate([18, 10, 13, 8, 46, 15, 30, 10, 10, 11, 11, 11, 11, 13], 1):
-    ws_e.column_dimensions[COL(j)].width = w
+        ws_e.append([TASKS[x.task], x.form, x.library, x.api, x.kind, x.change, x.v_ref, x.v_ctr, round(x.score_ref, 4), round(x.score_ctr, 4),
+                     round(x.effect, 4), "" if x.right_both is None else ("yes" if x.right_both else "no"), round(x.spread, 4)])
+    ws_e.freeze_panes, ws_e.auto_filter.ref = "A2", ws_e.dimensions
+    for j, w in enumerate([10, 13, 8, 46, 15, 30, 10, 10, 11, 11, 11, 11, 13], 1):
+        ws_e.column_dimensions[COL(j)].width = w
 
 # Timing
 ws_t = wb.create_sheet("Timing")

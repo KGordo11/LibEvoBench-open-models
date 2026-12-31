@@ -20,3 +20,8 @@ out/smoke-test*/
 out/*/run*/
 out/*/logs/
 out/watchdog.log
+out/anchor/*.log
+out/anchor/STATUS.txt
+out/anchor/.lock
+out/anchor_timing/run.log
+out/anchor_test/
